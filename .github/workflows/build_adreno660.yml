@@ -21,7 +21,9 @@ jobs:
 
       - name: Clone Mesa Source
         run: |
-          git clone --depth=1 --branch main https://github.com mesa || git clone --depth=1 https://freedesktop.org mesa
+          HOST="gitlab.freedesktop.org"
+          REPO="mesa/mesa.git"
+          git clone --depth=1 "https://${HOST}/${REPO}" mesa
 
       - name: Create Cross-Compile File
         run: |
