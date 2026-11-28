@@ -22,7 +22,7 @@ jobs:
 
       - name: Setup NDK r27c (Compatible with Android 13/14 HyperOS)
         run: |
-          HOST_DL="://google.com"
+          HOST_DL="dl.google.com"
           PATH_DL="android/repository/android-ndk-r27c-linux.zip"
           wget -q "https://${HOST_DL}/${PATH_DL}" -O ndk.zip
           unzip -q ndk.zip
