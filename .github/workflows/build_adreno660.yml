@@ -3,10 +3,10 @@ name: Build Turnip Adreno 660 (Lite Runner)
 on:
   workflow_dispatch:
     inputs:
-      mesa_branch:
-        description: 'Cabang/Tag Mesa'
+      mesa_version:
+        description: 'Versi Mesa (26.3.1 stabil untuk Peanuts/BotW/TotK)'
         required: true
-        default: 'mesa-26.3.1'
+        default: '26.3.1'
 
 jobs:
   build-turnip:
@@ -22,15 +22,22 @@ jobs:
       - name: Install Minimal Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends meson ninja-build python3-mako python3-yaml bison flex zip curl git ca-certificates
+          sudo apt-get install -y --no-install-recommends meson ninja-build python3-mako python3-yaml bison flex zip curl xz-utils ca-certificates
 
       - name: Setup Android NDK
         run: |
           echo "NDK_PATH=$ANDROID_NDK_LATEST_HOME" >> $GITHUB_ENV
 
-      - name: Clone Mesa Source
+      - name: Download Mesa Source Archive
         run: |
-          git clone --depth=1 --branch ${{ github.event.inputs.mesa_branch }} https://freedesktop.org mesa
+          curl -L -f https://mesa3d.org{{ github.event.inputs.mesa_version }}.tar.xz -o mesa.tar.xz || \
+          curl -L -f https://freedesktop.org{{ github.event.inputs.mesa_version }}/mesa-mesa-${{ github.event.inputs.mesa_version }}.tar.gz -o mesa.tar.gz
+          mkdir -p mesa
+          if [ -f mesa.tar.xz ]; then
+            tar -xf mesa.tar.xz -C mesa --strip-components=1
+          else
+            tar -xzf mesa.tar.gz -C mesa --strip-components=1
+          fi
 
       - name: Create Cross-Compile File
         run: |
@@ -75,20 +82,20 @@ jobs:
           {
             "schemaVersion": 1,
             "name": "Turnip Adreno 660 Custom (11T Pro)",
-            "description": "Custom ARMv8.4-A Build (${{ github.event.inputs.mesa_branch }})",
+            "description": "Custom ARMv8.4-A Build (Mesa ${{ github.event.inputs.mesa_version }})",
             "author": "Studiml",
             "packageVersion": 1,
             "vendor": "Mesa",
-            "driverVersion": "Vulkan 1.4 (${{ github.event.inputs.mesa_branch }})",
+            "driverVersion": "Vulkan 1.4 (Mesa ${{ github.event.inputs.mesa_version }})",
             "minApi": 30,
             "libraryName": "vulkan.adreno.so"
           }
           EOF
           cd package
-          zip -9 ../Turnip_${{ github.event.inputs.mesa_branch }}_Adreno660_11TPro.zip vulkan.adreno.so meta.json
+          zip -9 ../Turnip_Mesa-${{ github.event.inputs.mesa_version }}_Adreno660_11TPro.zip vulkan.adreno.so meta.json
 
       - name: Upload Driver ZIP Artifact
         uses: actions/upload-artifact@v4
         with:
           name: Turnip_Adreno660_11TPro
-          path: Turnip_${{ github.event.inputs.mesa_branch }}_Adreno660_11TPro.zip
+          path: Turnip_Mesa-${{ github.event.inputs.mesa_version }}_Adreno660_11TPro.zip
