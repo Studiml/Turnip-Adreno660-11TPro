@@ -17,14 +17,11 @@ jobs:
       - name: Install Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends meson ninja-build python3-mako python3-yaml bison flex zip
+          sudo apt-get install -y --no-install-recommends meson ninja-build python3-mako python3-yaml bison flex zip git ca-certificates
 
-      - name: Checkout Mesa Source
-        uses: actions/checkout@v4
-        with:
-          repository: Mesa3D/mesa
-          ref: '26.0'
-          path: mesa
+      - name: Clone Mesa Source
+        run: |
+          git clone --depth=1 --branch main https://github.com mesa || git clone --depth=1 https://freedesktop.org mesa
 
       - name: Create Cross-Compile File
         run: |
@@ -60,20 +57,20 @@ jobs:
           {
             "schemaVersion": 1,
             "name": "Turnip Adreno 660 (11T Pro)",
-            "description": "Custom ARMv8.4-A Build (Mesa 26.0)",
+            "description": "Custom ARMv8.4-A Build",
             "author": "Studiml",
             "packageVersion": 1,
             "vendor": "Mesa",
-            "driverVersion": "Vulkan 1.4 (Mesa 26.0)",
+            "driverVersion": "Vulkan 1.4 Custom",
             "minApi": 30,
             "libraryName": "vulkan.adreno.so"
           }
           EOF
           cd package
-          zip -9 ../Turnip_Mesa-26.0_Adreno660_11TPro.zip vulkan.adreno.so meta.json
+          zip -9 ../Turnip_Adreno660_11TPro.zip vulkan.adreno.so meta.json
 
       - name: Upload Driver Artifact
         uses: actions/upload-artifact@v4
         with:
           name: Turnip_Adreno660_11TPro
-          path: Turnip_Mesa-26.0_Adreno660_11TPro.zip
+          path: Turnip_Adreno660_11TPro.zip
