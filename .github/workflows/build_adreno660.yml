@@ -14,11 +14,13 @@ jobs:
           sudo mkswap /swapfile_extra
           sudo swapon /swapfile_extra
 
-      - name: Install Dependencies
+      - name: Install Dependencies & Modern glslang
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ninja-build glslang-tools python3-pip python3-mako python3-yaml bison flex zip git ca-certificates
+          sudo apt-get install -y --no-install-recommends ninja-build python3-pip python3-mako python3-yaml python3-packaging bison flex zip git ca-certificates zlib1g-dev
           sudo pip3 install --upgrade meson
+          sudo cp "$ANDROID_NDK_LATEST_HOME/shader-tools/linux-x86_64/glslangValidator" /usr/local/bin/
+          glslangValidator --version
 
       - name: Clone Mesa Source
         run: |
@@ -49,7 +51,7 @@ jobs:
       - name: Compile Turnip Driver
         run: |
           cd mesa
-          meson setup build-android --cross-file ../android-aarch64.txt -Dbuildtype=release -Dplatforms=android -Dplatform-sdk-version=31 -Dandroid-stub=true -Dgallium-drivers= -Dvulkan-drivers=freedreno -Dfreedreno-kmds=kgsl -Db_lto=false -Db_ndebug=true
+          meson setup build-android --cross-file ../android-aarch64.txt -Dbuildtype=release -Dplatforms=android -Dplatform-sdk-version=31 -Dandroid-stub=true -Dgallium-drivers= -Dvulkan-drivers=freedreno -Dfreedreno-kmds=kgsl -Dllvm=disabled -Db_lto=false -Db_ndebug=true
           ninja -j2 -C build-android
 
       - name: Package AdrenoTools ZIP
