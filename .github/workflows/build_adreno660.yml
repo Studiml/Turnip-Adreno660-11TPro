@@ -1,0 +1,92 @@
+name: Build Turnip Adreno 660 (Xiaomi 11T Pro)
+
+on:
+  workflow_dispatch:
+    inputs:
+      mesa_branch:
+        description: 'Cabang/Tag Mesa (26.3.1 stabil untuk Peanuts/BotW/TotK)'
+        required: true
+        default: 'mesa-26.3.1'
+
+jobs:
+  build-turnip:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Install Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y meson ninja-build python3-mako python3-yaml glslang-tools bison flex unzip zip wget curl git build-essential libc6-dev
+
+      - name: Download Android NDK r29
+        run: |
+          wget -q https://google.com
+          unzip -q android-ndk-r29-linux.zip
+          echo "NDK_PATH=$PWD/android-ndk-r29" >> $GITHUB_ENV
+
+      - name: Clone Mesa Source (Stable Branch)
+        run: |
+          git clone --depth=1 --branch ${{ github.event.inputs.mesa_branch }} https://freedesktop.org mesa
+
+      - name: Create Cross-Compile File for Snapdragon 888 (ARM64)
+        run: |
+          cat <<EOF > android-aarch64.txt
+          [binaries]
+          ar = '$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar'
+          c = ['ccache', '$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android31-clang', '-O3', '-march=armv8.4-a+dotprod']
+          cpp = ['ccache', '$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android31-clang++', '-O3', '-march=armv8.4-a+dotprod', '-fno-exceptions', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables', '--start-no-unused-arguments', '-static-libstdc++', '--end-no-unused-arguments']
+          c_ld = 'lld'
+          cpp_ld = 'lld'
+          strip = '$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android-strip'
+          pkg-config = ['env', 'PKG_CONFIG_LIBDIR=$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/pkgconfig', '/usr/bin/pkg-config']
+
+          [host_machine]
+          system = 'android'
+          cpu_family = 'aarch64'
+          cpu = 'armv8'
+          endian = 'little'
+          EOF
+
+      - name: Configure & Compile Turnip Vulkan Driver
+        run: |
+          cd mesa
+          meson setup build-android \
+            --cross-file ../android-aarch64.txt \
+            -Dbuildtype=release \
+            -Dplatforms=android \
+            -Dplatform-sdk-version=31 \
+            -Dandroid-stub=true \
+            -Dgallium-drivers= \
+            -Dvulkan-drivers=freedreno \
+            -Dfreedreno-kmds=kgsl \
+            -Db_lto=true \
+            -Db_ndebug=true
+          ninja -C build-android
+
+      - name: Package AdrenoTools ZIP
+        run: |
+          mkdir -p package
+          cp mesa/build-android/src/freedreno/vulkan/libvulkan_freedreno.so package/vulkan.adreno.so
+          
+          cat <<EOF > package/meta.json
+          {
+            "schemaVersion": 1,
+            "name": "Turnip Adreno 660 Custom (11T Pro)",
+            "description": "Optimized ARMv8.4-A LTO Build (${{ github.event.inputs.mesa_branch }})",
+            "author": "Custom GitHub Build",
+            "packageVersion": 1,
+            "vendor": "Mesa",
+            "driverVersion": "Vulkan 1.4 (${{ github.event.inputs.mesa_branch }})",
+            "minApi": 30,
+            "libraryName": "vulkan.adreno.so"
+          }
+          EOF
+          
+          cd package
+          zip -9 ../Turnip_${{ github.event.inputs.mesa_branch }}_Adreno660_11TPro.zip vulkan.adreno.so meta.json
+
+      - name: Upload Driver ZIP Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Turnip_Adreno660_11TPro
+          path: Turnip_${{ github.event.inputs.mesa_branch }}_Adreno660_11TPro.zip
+          
