@@ -19,8 +19,6 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ninja-build glslang-tools python3-pip python3-mako python3-yaml python3-packaging bison flex zip git ca-certificates zlib1g-dev
           sudo pip3 install --break-system-packages --upgrade meson
-          meson --version
-          glslangValidator --version
 
       - name: Clone Mesa Source
         run: |
@@ -51,7 +49,7 @@ jobs:
       - name: Compile Turnip Driver
         run: |
           cd mesa
-          meson setup build-android --cross-file ../android-aarch64.txt -Dbuildtype=release -Dplatforms=android -Dplatform-sdk-version=31 -Dandroid-stub=true -Dgallium-drivers= -Dvulkan-drivers=freedreno -Dfreedreno-kmds=kgsl -Dllvm=disabled -Db_lto=false -Db_ndebug=true
+          meson setup build-android --cross-file ../android-aarch64.txt -Dbuildtype=release -Dplatforms=android -Dplatform-sdk-version=31 -Dandroid-stub=true -Dgallium-drivers= -Dvulkan-drivers=freedreno -Dfreedreno-kmds=kgsl -Dllvm=disabled -Degl=disabled -Dgles1=disabled -Dgles2=disabled -Dopengl=false -Dglx=disabled -Db_lto=false -Db_ndebug=true
           ninja -j2 -C build-android
 
       - name: Package AdrenoTools ZIP
