@@ -15,13 +15,12 @@ jobs:
       - name: Install Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y meson ninja-build python3-mako python3-yaml glslang-tools bison flex unzip zip wget curl git build-essential libc6-dev
+          sudo apt-get install -y meson ninja-build python3-mako python3-yaml glslang-tools bison flex unzip zip wget curl git build-essential libc6-dev ccache
 
-      - name: Download Android NDK r29
+      - name: Setup Preinstalled Android NDK
         run: |
-          wget -q https://google.com
-          unzip -q android-ndk-r29-linux.zip
-          echo "NDK_PATH=$PWD/android-ndk-r29" >> $GITHUB_ENV
+          echo "NDK_PATH=$ANDROID_NDK_LATEST_HOME" >> $GITHUB_ENV
+          echo "Menggunakan NDK di: $ANDROID_NDK_LATEST_HOME"
 
       - name: Clone Mesa Source (Stable Branch)
         run: |
@@ -58,9 +57,9 @@ jobs:
             -Dgallium-drivers= \
             -Dvulkan-drivers=freedreno \
             -Dfreedreno-kmds=kgsl \
-            -Db_lto=true \
+            -Db_lto=false \
             -Db_ndebug=true
-          ninja -C build-android
+          ninja -j2 -C build-android
 
       - name: Package AdrenoTools ZIP
         run: |
@@ -71,7 +70,7 @@ jobs:
           {
             "schemaVersion": 1,
             "name": "Turnip Adreno 660 Custom (11T Pro)",
-            "description": "Optimized ARMv8.4-A LTO Build (${{ github.event.inputs.mesa_branch }})",
+            "description": "Optimized ARMv8.4-A Build (${{ github.event.inputs.mesa_branch }})",
             "author": "Custom GitHub Build",
             "packageVersion": 1,
             "vendor": "Mesa",
@@ -89,4 +88,3 @@ jobs:
         with:
           name: Turnip_Adreno660_11TPro
           path: Turnip_${{ github.event.inputs.mesa_branch }}_Adreno660_11TPro.zip
-          
