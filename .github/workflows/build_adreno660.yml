@@ -64,7 +64,6 @@ jobs:
           mkdir package
           cp mesa/build-android/src/freedreno/vulkan/libvulkan_freedreno.so package/vulkan.adreno.so
           "$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" package/vulkan.adreno.so
-
           cat <<EOF > package/meta.json
           {
             "schemaVersion": 1,
