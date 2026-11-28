@@ -14,15 +14,13 @@ jobs:
           sudo mkswap /swapfile_extra
           sudo swapon /swapfile_extra
 
-      - name: Install Dependencies & Modern glslang
+      - name: Install Dependencies & LunarG glslang
         run: |
+          wget -qO- https://lunarg.com | sudo tee /etc/apt/trusted.gpg.d/lunarg.asc
+          sudo wget -qO /etc/apt/sources.list.d/lunarg-vulkan-jammy.list http://lunarg.com
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ninja-build python3-pip python3-mako python3-yaml python3-packaging bison flex zip git ca-certificates zlib1g-dev
+          sudo apt-get install -y --no-install-recommends ninja-build glslang-tools python3-pip python3-mako python3-yaml python3-packaging bison flex zip git ca-certificates zlib1g-dev
           sudo pip3 install --upgrade meson
-          GLSLANG_BIN=$(find /usr/local/lib/android/sdk -name "glslangValidator" -type f | head -n 1)
-          echo "Found glslang at: $GLSLANG_BIN"
-          sudo cp "$GLSLANG_BIN" /usr/local/bin/glslangValidator
-          sudo chmod +x /usr/local/bin/glslangValidator
           glslangValidator --version
 
       - name: Clone Mesa Source
