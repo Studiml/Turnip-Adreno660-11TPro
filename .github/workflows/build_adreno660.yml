@@ -17,12 +17,12 @@ jobs:
       - name: Install Dependencies & Modern glslang
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ninja-build python3-pip python3-mako python3-yaml python3-packaging bison flex zip unzip curl git ca-certificates zlib1g-dev
+          sudo apt-get install -y --no-install-recommends ninja-build python3-pip python3-mako python3-yaml python3-packaging bison flex zip git ca-certificates zlib1g-dev
           sudo pip3 install --upgrade meson
-          HOST_GL="github.com"
-          PATH_GL="KhronosGroup/glslang/releases/download/15.1.0/glslang-main-linux-Release.zip"
-          curl -L "https://${HOST_GL}/${PATH_GL}" -o glslang.zip
-          sudo unzip -o glslang.zip bin/glslangValidator -d /usr/local/
+          GLSLANG_BIN=$(find /usr/local/lib/android/sdk -name "glslangValidator" -type f | head -n 1)
+          echo "Found glslang at: $GLSLANG_BIN"
+          sudo cp "$GLSLANG_BIN" /usr/local/bin/glslangValidator
+          sudo chmod +x /usr/local/bin/glslangValidator
           glslangValidator --version
 
       - name: Clone Mesa Source
