@@ -1,4 +1,4 @@
-name: Build Turnip Adreno 660
+name: Build Turnip Adreno 660 (Anti-FC NDK27)
 
 on:
   workflow_dispatch:
@@ -17,27 +17,34 @@ jobs:
       - name: Install Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ninja-build glslang-tools python3-pip python3-mako python3-yaml python3-packaging bison flex zip git ca-certificates zlib1g-dev
+          sudo apt-get install -y --no-install-recommends ninja-build glslang-tools python3-pip python3-mako python3-yaml python3-packaging bison flex zip unzip wget git ca-certificates zlib1g-dev
           sudo pip3 install --break-system-packages --upgrade meson
 
-      - name: Clone Mesa Source
+      - name: Setup NDK r27c (Compatible with Android 13/14 HyperOS)
+        run: |
+          HOST_DL="://google.com"
+          PATH_DL="android/repository/android-ndk-r27c-linux.zip"
+          wget -q "https://${HOST_DL}/${PATH_DL}" -O ndk.zip
+          unzip -q ndk.zip
+          echo "NDK_PATH=$PWD/android-ndk-r27c" >> $GITHUB_ENV
+
+      - name: Clone Mesa 26.0 Stable
         run: |
           HOST="gitlab.freedesktop.org"
           REPO="mesa/mesa.git"
-          git clone --depth=1 "https://${HOST}/${REPO}" mesa
+          git clone --depth=1 --branch 26.0 "https://${HOST}/${REPO}" mesa
 
-      - name: Create Cross-Compile File
+      - name: Create Cross-Compile File for Adreno 660
         run: |
-          NDK="$ANDROID_NDK_LATEST_HOME"
           cat <<EOF > android-aarch64.txt
           [binaries]
-          ar = '$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar'
-          c = ['$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android31-clang', '-O3', '-march=armv8.4-a+dotprod']
-          cpp = ['$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android31-clang++', '-O3', '-march=armv8.4-a+dotprod', '-fno-exceptions', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables', '--start-no-unused-arguments', '-static-libstdc++', '--end-no-unused-arguments']
+          ar = '$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar'
+          c = ['$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android30-clang', '-O3', '-march=armv8.4-a+dotprod']
+          cpp = ['$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android30-clang++', '-O3', '-march=armv8.4-a+dotprod', '-fno-exceptions', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables', '--start-no-unused-arguments', '-static-libstdc++', '--end-no-unused-arguments']
           c_ld = 'lld'
           cpp_ld = 'lld'
-          strip = '$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android-strip'
-          pkg-config = ['env', 'PKG_CONFIG_LIBDIR=$NDK/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/pkgconfig', '/usr/bin/pkg-config']
+          strip = '$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android-strip'
+          pkg-config = ['env', 'PKG_CONFIG_LIBDIR=$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/pkgconfig', '/usr/bin/pkg-config']
 
           [host_machine]
           system = 'android'
@@ -49,31 +56,32 @@ jobs:
       - name: Compile Turnip Driver
         run: |
           cd mesa
-          meson setup build-android --cross-file ../android-aarch64.txt -Dbuildtype=release -Dplatforms=android -Dplatform-sdk-version=31 -Dandroid-stub=true -Dgallium-drivers= -Dvulkan-drivers=freedreno -Dfreedreno-kmds=kgsl -Dllvm=disabled -Degl=disabled -Dgles1=disabled -Dgles2=disabled -Dopengl=false -Dglx=disabled -Db_lto=false -Db_ndebug=true
+          meson setup build-android --cross-file ../android-aarch64.txt -Dbuildtype=release -Dplatforms=android -Dplatform-sdk-version=30 -Dandroid-stub=true -Dgallium-drivers= -Dvulkan-drivers=freedreno -Dfreedreno-kmds=kgsl -Dllvm=disabled -Degl=disabled -Dgles1=disabled -Dgles2=disabled -Dopengl=false -Dglx=disabled -Db_lto=false -Db_ndebug=true
           ninja -j2 -C build-android
 
       - name: Package AdrenoTools ZIP
         run: |
           mkdir package
           cp mesa/build-android/src/freedreno/vulkan/libvulkan_freedreno.so package/vulkan.adreno.so
+          "$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android-strip" package/vulkan.adreno.so
           cat <<EOF > package/meta.json
           {
             "schemaVersion": 1,
-            "name": "Turnip Adreno 660 (11T Pro)",
-            "description": "Custom ARMv8.4-A Build",
+            "name": "Turnip 26.0 Adreno 660 (11T Pro)",
+            "description": "NDK r27c Android 13/14 Stable Build",
             "author": "Studiml",
             "packageVersion": 1,
             "vendor": "Mesa",
-            "driverVersion": "Vulkan 1.4 Custom",
+            "driverVersion": "Vulkan 1.4 (Mesa 26.0)",
             "minApi": 30,
             "libraryName": "vulkan.adreno.so"
           }
           EOF
           cd package
-          zip -9 ../Turnip_Adreno660_11TPro.zip vulkan.adreno.so meta.json
+          zip -9 ../Turnip_26.0_Adreno660_11TPro.zip vulkan.adreno.so meta.json
 
       - name: Upload Driver Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Turnip_Adreno660_11TPro
-          path: Turnip_Adreno660_11TPro.zip
+          name: Turnip_26.0_Adreno660_11TPro
+          path: Turnip_26.0_Adreno660_11TPro.zip
