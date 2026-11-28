@@ -12,12 +12,12 @@ jobs:
   build-turnip:
     runs-on: ubuntu-22.04
     steps:
-      - name: Add 8GB Swap Space (Anti Exit Code 9)
+      - name: Add Extra 8GB Swap Space
         run: |
-          sudo fallocate -l 8G /swapfile
-          sudo chmod 600 /swapfile
-          sudo mkswap /swapfile
-          sudo swapon /swapfile
+          sudo fallocate -l 8G /swapfile_extra
+          sudo chmod 600 /swapfile_extra
+          sudo mkswap /swapfile_extra
+          sudo swapon /swapfile_extra
 
       - name: Install Minimal Dependencies
         run: |
