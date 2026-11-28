@@ -1,38 +1,44 @@
-name: Build Turnip Adreno 660 (Xiaomi 11T Pro)
+name: Build Turnip Adreno 660 (Lite Runner)
 
 on:
   workflow_dispatch:
     inputs:
       mesa_branch:
-        description: 'Cabang/Tag Mesa (26.3.1 stabil untuk Peanuts/BotW/TotK)'
+        description: 'Cabang/Tag Mesa'
         required: true
         default: 'mesa-26.3.1'
 
 jobs:
   build-turnip:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-22.04
     steps:
-      - name: Install Dependencies
+      - name: Add 8GB Swap Space (Anti Exit Code 9)
+        run: |
+          sudo fallocate -l 8G /swapfile
+          sudo chmod 600 /swapfile
+          sudo mkswap /swapfile
+          sudo swapon /swapfile
+
+      - name: Install Minimal Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y meson ninja-build python3-mako python3-yaml glslang-tools bison flex unzip zip wget curl git build-essential libc6-dev ccache
+          sudo apt-get install -y --no-install-recommends meson ninja-build python3-mako python3-yaml bison flex zip curl git ca-certificates
 
-      - name: Setup Preinstalled Android NDK
+      - name: Setup Android NDK
         run: |
           echo "NDK_PATH=$ANDROID_NDK_LATEST_HOME" >> $GITHUB_ENV
-          echo "Menggunakan NDK di: $ANDROID_NDK_LATEST_HOME"
 
-      - name: Clone Mesa Source (Stable Branch)
+      - name: Clone Mesa Source
         run: |
           git clone --depth=1 --branch ${{ github.event.inputs.mesa_branch }} https://freedesktop.org mesa
 
-      - name: Create Cross-Compile File for Snapdragon 888 (ARM64)
+      - name: Create Cross-Compile File
         run: |
           cat <<EOF > android-aarch64.txt
           [binaries]
           ar = '$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar'
-          c = ['ccache', '$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android31-clang', '-O3', '-march=armv8.4-a+dotprod']
-          cpp = ['ccache', '$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android31-clang++', '-O3', '-march=armv8.4-a+dotprod', '-fno-exceptions', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables', '--start-no-unused-arguments', '-static-libstdc++', '--end-no-unused-arguments']
+          c = ['$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android31-clang', '-O3', '-march=armv8.4-a+dotprod']
+          cpp = ['$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android31-clang++', '-O3', '-march=armv8.4-a+dotprod', '-fno-exceptions', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables', '--start-no-unused-arguments', '-static-libstdc++', '--end-no-unused-arguments']
           c_ld = 'lld'
           cpp_ld = 'lld'
           strip = '$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android-strip'
@@ -45,7 +51,7 @@ jobs:
           endian = 'little'
           EOF
 
-      - name: Configure & Compile Turnip Vulkan Driver
+      - name: Configure & Compile Turnip
         run: |
           cd mesa
           meson setup build-android \
@@ -65,13 +71,12 @@ jobs:
         run: |
           mkdir -p package
           cp mesa/build-android/src/freedreno/vulkan/libvulkan_freedreno.so package/vulkan.adreno.so
-          
           cat <<EOF > package/meta.json
           {
             "schemaVersion": 1,
             "name": "Turnip Adreno 660 Custom (11T Pro)",
-            "description": "Optimized ARMv8.4-A Build (${{ github.event.inputs.mesa_branch }})",
-            "author": "Custom GitHub Build",
+            "description": "Custom ARMv8.4-A Build (${{ github.event.inputs.mesa_branch }})",
+            "author": "Studiml",
             "packageVersion": 1,
             "vendor": "Mesa",
             "driverVersion": "Vulkan 1.4 (${{ github.event.inputs.mesa_branch }})",
@@ -79,7 +84,6 @@ jobs:
             "libraryName": "vulkan.adreno.so"
           }
           EOF
-          
           cd package
           zip -9 ../Turnip_${{ github.event.inputs.mesa_branch }}_Adreno660_11TPro.zip vulkan.adreno.so meta.json
 
@@ -88,4 +92,3 @@ jobs:
         with:
           name: Turnip_Adreno660_11TPro
           path: Turnip_${{ github.event.inputs.mesa_branch }}_Adreno660_11TPro.zip
-          
