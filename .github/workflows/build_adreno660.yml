@@ -17,7 +17,8 @@ jobs:
       - name: Install Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends meson ninja-build python3-mako python3-yaml bison flex zip git ca-certificates
+          sudo apt-get install -y --no-install-recommends ninja-build python3-pip python3-mako python3-yaml bison flex zip git ca-certificates
+          sudo pip3 install --upgrade meson
 
       - name: Clone Mesa Source
         run: |
