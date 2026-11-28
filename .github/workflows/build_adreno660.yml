@@ -28,10 +28,9 @@ jobs:
         run: |
           echo "NDK_PATH=$ANDROID_NDK_LATEST_HOME" >> $GITHUB_ENV
 
-            - name: Clone Mesa Source
+      - name: Clone Mesa Source
         run: |
           git clone --depth=1 --branch ${{ github.event.inputs.mesa_branch }} https://freedesktop.org mesa
-
 
       - name: Create Cross-Compile File
         run: |
