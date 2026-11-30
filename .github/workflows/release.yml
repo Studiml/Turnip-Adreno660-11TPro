@@ -4,145 +4,35 @@ on:
   workflow_dispatch:
     inputs:
       mesa_version:
-        description: "Versi Mesa (patch sudah terbukti di 26.3.1)"
+        description: "Versi Mesa (patch terbukti di 26.3.1)"
         required: true
         default: "26.3.1"
         type: string
-      all_extensions:
-        description: "Patch: aktifkan semua ekstensi Vulkan"
-        type: boolean
-        default: true
       autotune:
-        description: "Algoritma autotune bawaan driver"
+        description: "bandwidth = pengaturan lama yang stabil, profiled = percobaan (memilih mode render berdasarkan pengukuran)"
         type: choice
-        default: prefer_gmem
+        default: bandwidth
         options:
           - bandwidth
-          - prefer_gmem
-          - prefer_sysmem
           - profiled
-          - profiled_imm
-      build_all_autotune:
-        description: "Bangun 4 varian autotune sekaligus (bandwidth, prefer_gmem, prefer_sysmem, profiled)"
-        type: boolean
-        default: false
-      cpu_flags:
-        description: "Flag CPU aman: -march=armv8.2-a+dotprod+fp16"
-        type: boolean
-        default: true
-      cpu_tune:
-        description: "Tuning penjadwalan: -mtune=cortex-a78 (dampak sangat kecil)"
-        type: boolean
-        default: false
       extra_patches:
-        description: "Nama file di folder extra-patches/, pisahkan dengan koma (contoh: a.patch,b.patch)"
+        description: "Opsional: file .patch di folder extra-patches/ (pisahkan koma). Kosongkan jika tidak ada"
         type: string
         default: ""
-      extra_mode:
-        description: "Cara memakai patch tambahan"
-        type: choice
-        default: none
-        options:
-          - none
-          - together
-          - separate
-          - separate_and_together
-      include_baseline:
-        description: "Ikutkan varian tanpa patch tambahan sebagai pembanding"
-        type: boolean
-        default: true
 
 permissions:
   contents: write
 
 env:
   MESA_VERSION: ${{ inputs.mesa_version }}
-  ALL_EXTENSIONS: ${{ inputs.all_extensions }}
-  CPU_FLAGS: ${{ inputs.cpu_flags }}
-  CPU_TUNE: ${{ inputs.cpu_tune }}
+  AUTOTUNE: ${{ inputs.autotune }}
+  EXTRAS: ${{ inputs.extra_patches }}
   PATCH_BASE: https://raw.githubusercontent.com/Studiml/mesa-turnip-android-driver/master
 
 jobs:
-  plan:
-    runs-on: ubuntu-latest
-    outputs:
-      matrix: ${{ steps.make.outputs.matrix }}
-    steps:
-      - name: Ambil repo
-        uses: actions/checkout@v7
-
-      - name: Susun daftar varian
-        id: make
-        env:
-          AUTOTUNE_SEL: ${{ inputs.autotune }}
-          ALL_AUTOTUNE: ${{ inputs.build_all_autotune }}
-          EXTRA_LIST: ${{ inputs.extra_patches }}
-          EXTRA_MODE: ${{ inputs.extra_mode }}
-          INCLUDE_BASELINE: ${{ inputs.include_baseline }}
-        run: |
-          python3 - <<'PY'
-          import json, os, re, sys
-
-          if os.environ["ALL_AUTOTUNE"] == "true":
-              ats = ["bandwidth", "prefer_gmem", "prefer_sysmem", "profiled"]
-          else:
-              ats = [os.environ["AUTOTUNE_SEL"]]
-
-          mode = os.environ["EXTRA_MODE"]
-          extras = [x.strip() for x in os.environ["EXTRA_LIST"].split(",") if x.strip()]
-
-          for name in extras:
-              if not re.fullmatch(r"[A-Za-z0-9._-]+\.patch", name):
-                  sys.exit(f"Nama patch tidak valid: {name!r}")
-              if not os.path.isfile(os.path.join("extra-patches", name)):
-                  sys.exit(f"File tidak ada di extra-patches/: {name}")
-
-          if mode == "none":
-              if extras:
-                  print("Catatan: extra_patches diabaikan karena extra_mode = none")
-              sets = [""]
-          elif not extras:
-              print("Catatan: extra_patches kosong, hanya varian tanpa patch tambahan")
-              sets = [""]
-          else:
-              sets = []
-              if os.environ["INCLUDE_BASELINE"] == "true":
-                  sets.append("")
-              if mode in ("separate", "separate_and_together"):
-                  sets.extend(extras)
-              if mode == "together" or (mode == "separate_and_together" and len(extras) > 1):
-                  sets.append(" ".join(extras))
-              seen = set()
-              uniq = []
-              for s in sets:
-                  if s not in seen:
-                      seen.add(s)
-                      uniq.append(s)
-              sets = uniq
-
-          include = [{"autotune": a, "extras": s} for a in ats for s in sets]
-          if len(include) > 12:
-              sys.exit(f"Terlalu banyak varian ({len(include)}). Maksimum 12.")
-
-          print(f"Jumlah varian: {len(include)}")
-          for item in include:
-              print(" -", item)
-
-          out = json.dumps({"include": include}, separators=(",", ":"))
-          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
-              f.write(f"matrix={out}\n")
-          PY
-
   build:
-    needs: plan
     runs-on: ubuntu-latest
     timeout-minutes: 120
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
-    env:
-      AUTOTUNE: ${{ matrix.autotune }}
-      EXTRAS: ${{ matrix.extras }}
     steps:
       - name: Ambil repo
         uses: actions/checkout@v7
@@ -153,20 +43,22 @@ jobs:
             echo "Versi Mesa tidak valid: $MESA_VERSION"
             exit 1
           fi
-          SUFFIX="a660-${AUTOTUNE//_/-}"
-          if [ "$CPU_FLAGS" = "true" ]; then SUFFIX="$SUFFIX-cpu"; fi
-          if [ "$CPU_TUNE" = "true" ]; then SUFFIX="$SUFFIX-tune"; fi
-          if [ "$ALL_EXTENSIONS" != "true" ]; then SUFFIX="$SUFFIX-noext"; fi
-          if [ -n "$EXTRAS" ]; then
-            set -- $EXTRAS
-            if [ "$#" -eq 1 ]; then
-              NAME="${1%.patch}"
-              NAME="${NAME:0:24}"
-              SUFFIX="$SUFFIX-xp-${NAME//_/-}"
-            else
-              SUFFIX="$SUFFIX-xp$#"
+          LIST="${EXTRAS//,/ }"
+          set -- $LIST
+          LIST="$*"
+          for P in "$@"; do
+            if ! [[ "$P" =~ ^[A-Za-z0-9._-]+\.patch$ ]]; then
+              echo "Nama patch tidak valid: $P"
+              exit 1
             fi
-          fi
+            if [ ! -f "extra-patches/$P" ]; then
+              echo "File tidak ada di extra-patches/: $P"
+              exit 1
+            fi
+          done
+          SUFFIX="a660-${AUTOTUNE//_/-}"
+          if [ "$#" -gt 0 ]; then SUFFIX="$SUFFIX-xp$#"; fi
+          echo "EXTRA_LIST=$LIST" >> "$GITHUB_ENV"
           echo "SUFFIX=$SUFFIX" >> "$GITHUB_ENV"
           echo "Varian: $SUFFIX"
 
@@ -204,41 +96,22 @@ jobs:
           endian = 'little'
           EOF
 
-          EXTRA=""
-          if [ "$CPU_FLAGS" = "true" ]; then EXTRA="'-march=armv8.2-a+dotprod+fp16'"; fi
-          if [ "$CPU_TUNE" = "true" ]; then EXTRA="${EXTRA:+$EXTRA, }'-mtune=cortex-a78'"; fi
-          if [ -n "$EXTRA" ]; then
-            printf '\n[built-in options]\nc_args = [%s]\ncpp_args = [%s]\n' "$EXTRA" "$EXTRA" >> android-aarch64
-          fi
-          echo "--- isi cross file ---"
-          cat android-aarch64
-
       - name: Terapkan patch
         working-directory: mesa-${{ inputs.mesa_version }}
         run: |
           patch -p1 -i ../mesa-implement-android_stub.patch
-          if [ "$ALL_EXTENSIONS" = "true" ]; then
-            patch -p1 -i ../mesa-android-include-all-vulkan-extension.patch
-          fi
+          patch -p1 -i ../mesa-android-include-all-vulkan-extension.patch
 
       - name: Patch tambahan
-        if: ${{ matrix.extras != '' }}
+        if: ${{ env.EXTRA_LIST != '' }}
         working-directory: mesa-${{ inputs.mesa_version }}
         run: |
-          for P in $EXTRAS; do
-            if ! [[ "$P" =~ ^[A-Za-z0-9._-]+\.patch$ ]]; then
-              echo "Nama patch tidak valid: $P"
-              exit 1
-            fi
+          for P in $EXTRA_LIST; do
             F="$GITHUB_WORKSPACE/extra-patches/$P"
-            if [ ! -f "$F" ]; then
-              echo "File tidak ada: extra-patches/$P"
-              exit 1
-            fi
             sha256sum "$F"
             if ! patch -p1 --fuzz=0 --dry-run -i "$F" > /dev/null 2>&1; then
               echo "TIDAK COCOK: $P"
-              echo "Varian dibatalkan supaya nama varian tidak menyesatkan. Detail dry-run:"
+              echo "Build dibatalkan supaya nama varian tidak menyesatkan. Detail dry-run:"
               patch -p1 --fuzz=0 --dry-run -i "$F" || true
               exit 1
             fi
@@ -247,7 +120,7 @@ jobs:
           done
 
       - name: Autotune default
-        if: ${{ matrix.autotune != 'bandwidth' }}
+        if: ${{ inputs.autotune != 'bandwidth' }}
         working-directory: mesa-${{ inputs.mesa_version }}
         run: |
           NAME=$(echo "$AUTOTUNE" | tr 'a-z' 'A-Z')
@@ -336,11 +209,8 @@ jobs:
           prerelease: true
           body: |
             Mesa ${{ inputs.mesa_version }}, varian ${{ env.SUFFIX }}
-            - all_extensions: ${{ inputs.all_extensions }}
-            - autotune: ${{ matrix.autotune }}
-            - cpu_flags: ${{ inputs.cpu_flags }}
-            - cpu_tune: ${{ inputs.cpu_tune }}
-            - patch tambahan: ${{ matrix.extras != '' && matrix.extras || 'tidak ada' }}
+            - autotune: ${{ inputs.autotune }}
+            - patch tambahan: ${{ env.EXTRA_LIST != '' && env.EXTRA_LIST || 'tidak ada' }}
 
             Dibangun oleh: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           files: out/*.zip
