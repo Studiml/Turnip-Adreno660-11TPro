@@ -18,7 +18,7 @@ Dibuat untuk pemakaian pribadi dan dipakai bersama **Peanuts Native**, **BOTW Re
 
 ## Memasang driver
 
-1. Buka tab **Actions**, pilih run terbaru yang berhasil, lalu unduh artifact `Turnip_<versi>_<varian>`. Driver andalan sebaiknya ditaruh di **Releases**, karena artifact bisa kedaluwarsa.
+1. Buka halaman **Releases**, pilih varian yang diinginkan, lalu unduh file `Turnip_<versi>_<varian>.zip`. Setiap build dari workflow otomatis dipublikasikan di sana sebagai pre-release. Artifact di tab **Actions** juga tersedia, tetapi bisa kedaluwarsa.
 2. Impor file **zip apa adanya** (jangan diekstrak) lewat menu pemilih driver di aplikasi. Letak menunya berbeda-beda per aplikasi.
 3. Pilih driver tersebut dan jalankan ulang aplikasinya.
 
@@ -38,6 +38,8 @@ Buka **Actions → Turnip Lab A660 → Run workflow**, lalu pilih opsi:
 | `cpu_tune` | Tambah `-mtune=cortex-a78` (dampak sangat kecil) |
 
 Nama varian mengikuti pola `a660-<autotune>[-cpu][-tune][-noext]`, misalnya `a660-prefer-gmem-cpu`. Nama itu juga muncul di `meta.json` dan nama file zip.
+
+Setiap varian yang berhasil dibangun langsung muncul di **Releases** dengan tag `<mesa_version>-<varian>`. Menjalankan ulang varian yang sama memperbarui rilis dengan tag itu. Kalau ada varian yang ingin dijadikan driver andalan, ubah rilisnya dari pre-release menjadi rilis biasa lewat GitHub.
 
 Log build mencetak isi cross file, daftar `NEEDED`/`SONAME` driver, dan simbol penting. Itu berguna kalau driver gagal dimuat.
 
