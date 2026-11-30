@@ -23,7 +23,7 @@ on:
           - profiled
           - profiled_imm
       build_all_autotune:
-        description: "Bangun 4 varian sekaligus (bandwidth, prefer_gmem, prefer_sysmem, profiled)"
+        description: "Bangun 4 varian autotune sekaligus (bandwidth, prefer_gmem, prefer_sysmem, profiled)"
         type: boolean
         default: false
       cpu_flags:
@@ -34,6 +34,23 @@ on:
         description: "Tuning penjadwalan: -mtune=cortex-a78 (dampak sangat kecil)"
         type: boolean
         default: false
+      extra_patches:
+        description: "Nama file di folder extra-patches/, pisahkan dengan koma (contoh: a.patch,b.patch)"
+        type: string
+        default: ""
+      extra_mode:
+        description: "Cara memakai patch tambahan"
+        type: choice
+        default: none
+        options:
+          - none
+          - together
+          - separate
+          - separate_and_together
+      include_baseline:
+        description: "Ikutkan varian tanpa patch tambahan sebagai pembanding"
+        type: boolean
+        default: true
 
 permissions:
   contents: write
@@ -46,16 +63,90 @@ env:
   PATCH_BASE: https://raw.githubusercontent.com/Studiml/mesa-turnip-android-driver/master
 
 jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.make.outputs.matrix }}
+    steps:
+      - name: Ambil repo
+        uses: actions/checkout@v7
+
+      - name: Susun daftar varian
+        id: make
+        env:
+          AUTOTUNE_SEL: ${{ inputs.autotune }}
+          ALL_AUTOTUNE: ${{ inputs.build_all_autotune }}
+          EXTRA_LIST: ${{ inputs.extra_patches }}
+          EXTRA_MODE: ${{ inputs.extra_mode }}
+          INCLUDE_BASELINE: ${{ inputs.include_baseline }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re, sys
+
+          if os.environ["ALL_AUTOTUNE"] == "true":
+              ats = ["bandwidth", "prefer_gmem", "prefer_sysmem", "profiled"]
+          else:
+              ats = [os.environ["AUTOTUNE_SEL"]]
+
+          mode = os.environ["EXTRA_MODE"]
+          extras = [x.strip() for x in os.environ["EXTRA_LIST"].split(",") if x.strip()]
+
+          for name in extras:
+              if not re.fullmatch(r"[A-Za-z0-9._-]+\.patch", name):
+                  sys.exit(f"Nama patch tidak valid: {name!r}")
+              if not os.path.isfile(os.path.join("extra-patches", name)):
+                  sys.exit(f"File tidak ada di extra-patches/: {name}")
+
+          if mode == "none":
+              if extras:
+                  print("Catatan: extra_patches diabaikan karena extra_mode = none")
+              sets = [""]
+          elif not extras:
+              print("Catatan: extra_patches kosong, hanya varian tanpa patch tambahan")
+              sets = [""]
+          else:
+              sets = []
+              if os.environ["INCLUDE_BASELINE"] == "true":
+                  sets.append("")
+              if mode in ("separate", "separate_and_together"):
+                  sets.extend(extras)
+              if mode == "together" or (mode == "separate_and_together" and len(extras) > 1):
+                  sets.append(" ".join(extras))
+              seen = set()
+              uniq = []
+              for s in sets:
+                  if s not in seen:
+                      seen.add(s)
+                      uniq.append(s)
+              sets = uniq
+
+          include = [{"autotune": a, "extras": s} for a in ats for s in sets]
+          if len(include) > 12:
+              sys.exit(f"Terlalu banyak varian ({len(include)}). Maksimum 12.")
+
+          print(f"Jumlah varian: {len(include)}")
+          for item in include:
+              print(" -", item)
+
+          out = json.dumps({"include": include}, separators=(",", ":"))
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              f.write(f"matrix={out}\n")
+          PY
+
   build:
+    needs: plan
     runs-on: ubuntu-latest
     timeout-minutes: 120
     strategy:
       fail-fast: false
-      matrix:
-        autotune: ${{ fromJSON(inputs.build_all_autotune && '["bandwidth","prefer_gmem","prefer_sysmem","profiled"]' || format('["{0}"]', inputs.autotune)) }}
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     env:
       AUTOTUNE: ${{ matrix.autotune }}
+      EXTRAS: ${{ matrix.extras }}
     steps:
+      - name: Ambil repo
+        uses: actions/checkout@v7
+
       - name: Validasi dan nama varian
         run: |
           if ! [[ "$MESA_VERSION" =~ ^[0-9]+(\.[0-9]+)+$ ]]; then
@@ -66,6 +157,16 @@ jobs:
           if [ "$CPU_FLAGS" = "true" ]; then SUFFIX="$SUFFIX-cpu"; fi
           if [ "$CPU_TUNE" = "true" ]; then SUFFIX="$SUFFIX-tune"; fi
           if [ "$ALL_EXTENSIONS" != "true" ]; then SUFFIX="$SUFFIX-noext"; fi
+          if [ -n "$EXTRAS" ]; then
+            set -- $EXTRAS
+            if [ "$#" -eq 1 ]; then
+              NAME="${1%.patch}"
+              NAME="${NAME:0:24}"
+              SUFFIX="$SUFFIX-xp-${NAME//_/-}"
+            else
+              SUFFIX="$SUFFIX-xp$#"
+            fi
+          fi
           echo "SUFFIX=$SUFFIX" >> "$GITHUB_ENV"
           echo "Varian: $SUFFIX"
 
@@ -119,6 +220,31 @@ jobs:
           if [ "$ALL_EXTENSIONS" = "true" ]; then
             patch -p1 -i ../mesa-android-include-all-vulkan-extension.patch
           fi
+
+      - name: Patch tambahan
+        if: ${{ matrix.extras != '' }}
+        working-directory: mesa-${{ inputs.mesa_version }}
+        run: |
+          for P in $EXTRAS; do
+            if ! [[ "$P" =~ ^[A-Za-z0-9._-]+\.patch$ ]]; then
+              echo "Nama patch tidak valid: $P"
+              exit 1
+            fi
+            F="$GITHUB_WORKSPACE/extra-patches/$P"
+            if [ ! -f "$F" ]; then
+              echo "File tidak ada: extra-patches/$P"
+              exit 1
+            fi
+            sha256sum "$F"
+            if ! patch -p1 --fuzz=0 --dry-run -i "$F" > /dev/null 2>&1; then
+              echo "TIDAK COCOK: $P"
+              echo "Varian dibatalkan supaya nama varian tidak menyesatkan. Detail dry-run:"
+              patch -p1 --fuzz=0 --dry-run -i "$F" || true
+              exit 1
+            fi
+            patch -p1 --fuzz=0 -i "$F"
+            echo "TERPASANG: $P"
+          done
 
       - name: Autotune default
         if: ${{ matrix.autotune != 'bandwidth' }}
@@ -214,6 +340,7 @@ jobs:
             - autotune: ${{ matrix.autotune }}
             - cpu_flags: ${{ inputs.cpu_flags }}
             - cpu_tune: ${{ inputs.cpu_tune }}
+            - patch tambahan: ${{ matrix.extras != '' && matrix.extras || 'tidak ada' }}
 
             Dibangun oleh: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           files: out/*.zip
