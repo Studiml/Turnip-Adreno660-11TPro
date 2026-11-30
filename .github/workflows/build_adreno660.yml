@@ -34,6 +34,14 @@ on:
         description: "Tuning penjadwalan: -mtune=cortex-a78 (dampak sangat kecil)"
         type: boolean
         default: false
+      kgsl_patches:
+        description: "Patch KGSL pihak ketiga (wakeupver) - baca dulu di GitHub sebelum dicentang"
+        type: boolean
+        default: false
+      inspect_only:
+        description: "Hanya cek kode sumber di log (tanpa build)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -44,6 +52,8 @@ env:
   CPU_FLAGS: ${{ inputs.cpu_flags }}
   CPU_TUNE: ${{ inputs.cpu_tune }}
   PATCH_BASE: https://raw.githubusercontent.com/Studiml/mesa-turnip-android-driver/master
+  KGSL_BASE: https://raw.githubusercontent.com/wakeupver/mesa-turnip-android-driver/master
+  KGSL_PATCHES: ${{ inputs.kgsl_patches }}
 
 jobs:
   build:
@@ -120,8 +130,39 @@ jobs:
             patch -p1 -i ../mesa-android-include-all-vulkan-extension.patch
           fi
 
+      - name: Cek KGSL (informasi)
+        working-directory: mesa-${{ inputs.mesa_version }}
+        run: |
+          echo "--- kode KGSL di Mesa ${MESA_VERSION} ---"
+          echo "Jika kgsl_poll_timestamp ada, perbaikan zero-timeout kemungkinan sudah termasuk."
+          grep -rn -E "kgsl_poll_timestamp|wait_timestamp_safe|kgsl_syncobj_merge" src/freedreno | head -40 || true
+
+      - name: Patch KGSL (opsional)
+        if: ${{ inputs.kgsl_patches && !inputs.inspect_only }}
+        working-directory: mesa-${{ inputs.mesa_version }}
+        run: |
+          APPLIED=0
+          for P in mesa-tu-kgsl-wait-fixes.patch mesa-tu-kgsl-stability.patch; do
+            if ! wget -q "$KGSL_BASE/$P" -O "../$P"; then
+              echo "GAGAL UNDUH: $P"
+              continue
+            fi
+            sha256sum "../$P"
+            if patch -p1 --fuzz=0 --dry-run -i "../$P" > /dev/null 2>&1; then
+              patch -p1 --fuzz=0 -i "../$P"
+              APPLIED=$((APPLIED + 1))
+              echo "TERPASANG: $P"
+            else
+              echo "DILEWATI (tidak cocok atau sudah ada di Mesa): $P"
+            fi
+          done
+          echo "Patch KGSL terpasang: $APPLIED dari 2"
+          if [ "$APPLIED" -gt 0 ]; then
+            echo "SUFFIX=${SUFFIX}-kgsl" >> "$GITHUB_ENV"
+          fi
+
       - name: Autotune default
-        if: ${{ matrix.autotune != 'bandwidth' }}
+        if: ${{ matrix.autotune != 'bandwidth' && !inputs.inspect_only }}
         working-directory: mesa-${{ inputs.mesa_version }}
         run: |
           NAME=$(echo "$AUTOTUNE" | tr 'a-z' 'A-Z')
@@ -140,6 +181,7 @@ jobs:
           grep -n "DEFAULT = " src/freedreno/vulkan/tu_autotune.cc
 
       - name: Compile
+        if: ${{ !inputs.inspect_only }}
         working-directory: mesa-${{ inputs.mesa_version }}
         run: |
           meson setup build-android --cross-file ./android-aarch64 \
@@ -167,6 +209,7 @@ jobs:
           ninja -C build-android
 
       - name: Package dan diagnostik
+        if: ${{ !inputs.inspect_only }}
         working-directory: mesa-${{ inputs.mesa_version }}
         run: |
           TC="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
@@ -195,6 +238,7 @@ jobs:
           zip -9 "$GITHUB_WORKSPACE/out/Turnip_${MESA_VERSION}_${SUFFIX}.zip" libvulkan_freedreno.so meta.json
 
       - name: Upload driver
+        if: ${{ !inputs.inspect_only }}
         uses: actions/upload-artifact@v4
         with:
           name: Turnip_${{ inputs.mesa_version }}_${{ env.SUFFIX }}
