@@ -36,7 +36,7 @@ on:
         default: false
 
 permissions:
-  contents: read
+  contents: write
 
 env:
   MESA_VERSION: ${{ inputs.mesa_version }}
@@ -200,3 +200,21 @@ jobs:
           name: Turnip_${{ inputs.mesa_version }}_${{ env.SUFFIX }}
           path: out/*.zip
           if-no-files-found: error
+
+      - name: Publikasikan ke Releases
+        uses: softprops/action-gh-release@v3
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          tag_name: ${{ inputs.mesa_version }}-${{ env.SUFFIX }}
+          name: Turnip ${{ inputs.mesa_version }} ${{ env.SUFFIX }}
+          prerelease: true
+          body: |
+            Mesa ${{ inputs.mesa_version }}, varian ${{ env.SUFFIX }}
+            - all_extensions: ${{ inputs.all_extensions }}
+            - autotune: ${{ matrix.autotune }}
+            - cpu_flags: ${{ inputs.cpu_flags }}
+            - cpu_tune: ${{ inputs.cpu_tune }}
+
+            Dibangun oleh: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          files: out/*.zip
+          fail_on_unmatched_files: true
