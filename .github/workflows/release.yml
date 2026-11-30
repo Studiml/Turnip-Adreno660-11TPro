@@ -2,31 +2,13 @@ name: Turnip Lab A660
 
 on:
   workflow_dispatch:
-    inputs:
-      mesa_version:
-        description: "Versi Mesa (patch terbukti di 26.3.1)"
-        required: true
-        default: "26.3.1"
-        type: string
-      autotune:
-        description: "bandwidth = pengaturan lama yang stabil, profiled = percobaan (memilih mode render berdasarkan pengukuran)"
-        type: choice
-        default: bandwidth
-        options:
-          - bandwidth
-          - profiled
-      extra_patches:
-        description: "Opsional: file .patch di folder extra-patches/ (pisahkan koma). Kosongkan jika tidak ada"
-        type: string
-        default: ""
 
 permissions:
   contents: write
 
 env:
-  MESA_VERSION: ${{ inputs.mesa_version }}
-  AUTOTUNE: ${{ inputs.autotune }}
-  EXTRAS: ${{ inputs.extra_patches }}
+  MESA_VERSION: "26.3.1"
+  SUFFIX: a660-profiled
   PATCH_BASE: https://raw.githubusercontent.com/Studiml/mesa-turnip-android-driver/master
 
 jobs:
@@ -34,34 +16,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
-      - name: Ambil repo
-        uses: actions/checkout@v7
-
-      - name: Validasi dan nama varian
-        run: |
-          if ! [[ "$MESA_VERSION" =~ ^[0-9]+(\.[0-9]+)+$ ]]; then
-            echo "Versi Mesa tidak valid: $MESA_VERSION"
-            exit 1
-          fi
-          LIST="${EXTRAS//,/ }"
-          set -- $LIST
-          LIST="$*"
-          for P in "$@"; do
-            if ! [[ "$P" =~ ^[A-Za-z0-9._-]+\.patch$ ]]; then
-              echo "Nama patch tidak valid: $P"
-              exit 1
-            fi
-            if [ ! -f "extra-patches/$P" ]; then
-              echo "File tidak ada di extra-patches/: $P"
-              exit 1
-            fi
-          done
-          SUFFIX="a660-${AUTOTUNE//_/-}"
-          if [ "$#" -gt 0 ]; then SUFFIX="$SUFFIX-xp$#"; fi
-          echo "EXTRA_LIST=$LIST" >> "$GITHUB_ENV"
-          echo "SUFFIX=$SUFFIX" >> "$GITHUB_ENV"
-          echo "Varian: $SUFFIX"
-
       - name: Install dependencies
         run: |
           sudo apt-get update
@@ -76,7 +30,7 @@ jobs:
           wget -q "$PATCH_BASE/mesa-android-include-all-vulkan-extension.patch"
 
       - name: Cross file
-        working-directory: mesa-${{ inputs.mesa_version }}
+        working-directory: mesa-${{ env.MESA_VERSION }}
         run: |
           TC="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
           cat > android-aarch64 <<EOF
@@ -97,49 +51,29 @@ jobs:
           EOF
 
       - name: Terapkan patch
-        working-directory: mesa-${{ inputs.mesa_version }}
+        working-directory: mesa-${{ env.MESA_VERSION }}
         run: |
           patch -p1 -i ../mesa-implement-android_stub.patch
           patch -p1 -i ../mesa-android-include-all-vulkan-extension.patch
 
-      - name: Patch tambahan
-        if: ${{ env.EXTRA_LIST != '' }}
-        working-directory: mesa-${{ inputs.mesa_version }}
+      - name: Autotune profiled
+        working-directory: mesa-${{ env.MESA_VERSION }}
         run: |
-          for P in $EXTRA_LIST; do
-            F="$GITHUB_WORKSPACE/extra-patches/$P"
-            sha256sum "$F"
-            if ! patch -p1 --fuzz=0 --dry-run -i "$F" > /dev/null 2>&1; then
-              echo "TIDAK COCOK: $P"
-              echo "Build dibatalkan supaya nama varian tidak menyesatkan. Detail dry-run:"
-              patch -p1 --fuzz=0 --dry-run -i "$F" || true
-              exit 1
-            fi
-            patch -p1 --fuzz=0 -i "$F"
-            echo "TERPASANG: $P"
-          done
-
-      - name: Autotune default
-        if: ${{ inputs.autotune != 'bandwidth' }}
-        working-directory: mesa-${{ inputs.mesa_version }}
-        run: |
-          NAME=$(echo "$AUTOTUNE" | tr 'a-z' 'A-Z')
-          python3 - "$NAME" <<'PY'
+          python3 - <<'PY'
           import pathlib, sys
-          name = sys.argv[1]
           p = pathlib.Path("src/freedreno/vulkan/tu_autotune.cc")
           t = p.read_text()
           old = "DEFAULT = BANDWIDTH"
           n = t.count(old)
           if n != 1:
               sys.exit(f"Diharapkan 1 kecocokan untuk {old!r}, ditemukan {n}")
-          p.write_text(t.replace(old, f"DEFAULT = {name}"))
-          print(f"OK: autotune default -> {name}")
+          p.write_text(t.replace(old, "DEFAULT = PROFILED"))
+          print("OK: autotune default -> PROFILED")
           PY
           grep -n "DEFAULT = " src/freedreno/vulkan/tu_autotune.cc
 
       - name: Compile
-        working-directory: mesa-${{ inputs.mesa_version }}
+        working-directory: mesa-${{ env.MESA_VERSION }}
         run: |
           meson setup build-android --cross-file ./android-aarch64 \
               -Dbuildtype=release \
@@ -165,17 +99,11 @@ jobs:
               -Dstrip=true
           ninja -C build-android
 
-      - name: Package dan diagnostik
-        working-directory: mesa-${{ inputs.mesa_version }}
+      - name: Package
+        working-directory: mesa-${{ env.MESA_VERSION }}
         run: |
-          TC="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
           mkdir -p "$GITHUB_WORKSPACE/out"
           cp build-android/src/freedreno/vulkan/libvulkan_freedreno.so .
-
-          echo "--- NEEDED / SONAME ---"
-          "$TC/llvm-readelf" -d libvulkan_freedreno.so | grep -E "NEEDED|SONAME" || true
-          echo "--- simbol penting ---"
-          "$TC/llvm-nm" -D --defined-only libvulkan_freedreno.so | grep -E "HAL_MODULE_INFO_SYM|vk_icdGetInstanceProcAddr|vk_icdNegotiate" || true
 
           cat > meta.json <<EOF
           {
@@ -193,24 +121,15 @@ jobs:
 
           zip -9 "$GITHUB_WORKSPACE/out/Turnip_${MESA_VERSION}_${SUFFIX}.zip" libvulkan_freedreno.so meta.json
 
-      - name: Upload driver
-        uses: actions/upload-artifact@v4
-        with:
-          name: Turnip_${{ inputs.mesa_version }}_${{ env.SUFFIX }}
-          path: out/*.zip
-          if-no-files-found: error
-
       - name: Publikasikan ke Releases
         uses: softprops/action-gh-release@v3
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
-          tag_name: ${{ inputs.mesa_version }}-${{ env.SUFFIX }}
-          name: Turnip ${{ inputs.mesa_version }} ${{ env.SUFFIX }}
+          tag_name: ${{ env.MESA_VERSION }}-${{ env.SUFFIX }}
+          name: Turnip ${{ env.MESA_VERSION }} ${{ env.SUFFIX }}
           prerelease: true
           body: |
-            Mesa ${{ inputs.mesa_version }}, varian ${{ env.SUFFIX }}
-            - autotune: ${{ inputs.autotune }}
-            - patch tambahan: ${{ env.EXTRA_LIST != '' && env.EXTRA_LIST || 'tidak ada' }}
+            Mesa ${{ env.MESA_VERSION }}, varian ${{ env.SUFFIX }} (autotune: profiled)
 
             Dibangun oleh: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           files: out/*.zip
