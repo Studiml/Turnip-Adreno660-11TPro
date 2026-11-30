@@ -1,50 +1,62 @@
-name: Build Turnip Adreno 660 (Anti-FC NDK27)
+name: Build Turnip Adreno 660
 
 on:
   workflow_dispatch:
+    inputs:
+      mesa_version:
+        description: "Versi Mesa (patch sudah terbukti di 26.3.1)"
+        required: true
+        default: "26.3.1"
+        type: string
+      all_extensions:
+        description: "Patch: aktifkan semua ekstensi Vulkan"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+env:
+  MESA_VERSION: ${{ inputs.mesa_version }}
+  ALL_EXTENSIONS: ${{ inputs.all_extensions }}
+  PATCH_BASE: https://raw.githubusercontent.com/Studiml/mesa-turnip-android-driver/master
 
 jobs:
   build-turnip:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     steps:
-      - name: Add Swap Space
+      - name: Validasi input
         run: |
-          sudo fallocate -l 8G /swapfile_extra
-          sudo chmod 600 /swapfile_extra
-          sudo mkswap /swapfile_extra
-          sudo swapon /swapfile_extra
+          if ! [[ "$MESA_VERSION" =~ ^[0-9]+(\.[0-9]+)+$ ]]; then
+            echo "Versi Mesa tidak valid: $MESA_VERSION"
+            exit 1
+          fi
 
-      - name: Install Dependencies
+      - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ninja-build glslang-tools python3-pip python3-mako python3-yaml python3-packaging bison flex zip unzip wget git ca-certificates zlib1g-dev
-          sudo pip3 install --break-system-packages --upgrade meson
+          sudo apt-get install -y meson patchelf python3-pip flex bison python3-mako python-is-python3 glslang-tools zip
+          pip3 install -U meson --user
 
-      - name: Setup NDK r27c (Compatible with Android 13/14 HyperOS)
+      - name: Unduh Mesa dan patch
         run: |
-          HOST_DL="dl.google.com"
-          PATH_DL="android/repository/android-ndk-r27c-linux.zip"
-          wget -q "https://${HOST_DL}/${PATH_DL}" -O ndk.zip
-          unzip -q ndk.zip
-          echo "NDK_PATH=$PWD/android-ndk-r27c" >> $GITHUB_ENV
+          wget -q "https://archive.mesa3d.org/mesa-${MESA_VERSION}.tar.xz"
+          tar -xf "mesa-${MESA_VERSION}.tar.xz"
+          wget -q "$PATCH_BASE/mesa-implement-android_stub.patch"
+          wget -q "$PATCH_BASE/mesa-android-include-all-vulkan-extension.patch"
 
-      - name: Clone Mesa 26.0 Stable
+      - name: Cross file
         run: |
-          HOST="gitlab.freedesktop.org"
-          REPO="mesa/mesa.git"
-          git clone --depth=1 --branch 26.0 "https://${HOST}/${REPO}" mesa
-
-      - name: Create Cross-Compile File for Adreno 660
-        run: |
-          cat <<EOF > android-aarch64.txt
+          TC="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          cat > "mesa-${MESA_VERSION}/android-aarch64" <<EOF
           [binaries]
-          ar = '$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar'
-          c = ['$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android30-clang', '-O3', '-march=armv8.4-a+dotprod']
-          cpp = ['$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android30-clang++', '-O3', '-march=armv8.4-a+dotprod', '-fno-exceptions', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables', '--start-no-unused-arguments', '-static-libstdc++', '--end-no-unused-arguments']
+          ar = '$TC/llvm-ar'
+          c = ['$TC/aarch64-linux-android26-clang']
+          cpp = ['$TC/aarch64-linux-android26-clang++', '-fno-exceptions', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables', '-static-libstdc++', '-Wno-c++11-narrowing']
           c_ld = 'lld'
           cpp_ld = 'lld'
-          strip = '$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android-strip'
-          pkg-config = ['env', 'PKG_CONFIG_LIBDIR=$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/pkgconfig', '/usr/bin/pkg-config']
+          strip = ['$TC/llvm-strip', '-s']
+          pkg-config = ['env', 'PKG_CONFIG_LIBDIR=$ANDROID_NDK_LATEST_HOME/pkg-config', '/usr/bin/pkg-config']
 
           [host_machine]
           system = 'android'
@@ -52,36 +64,74 @@ jobs:
           cpu = 'armv8'
           endian = 'little'
           EOF
+          cat "mesa-${MESA_VERSION}/android-aarch64"
 
-      - name: Compile Turnip Driver
+      - name: Terapkan patch
+        working-directory: mesa-${{ inputs.mesa_version }}
         run: |
-          cd mesa
-          meson setup build-android --cross-file ../android-aarch64.txt -Dbuildtype=release -Dplatforms=android -Dplatform-sdk-version=30 -Dandroid-stub=true -Dgallium-drivers= -Dvulkan-drivers=freedreno -Dfreedreno-kmds=kgsl -Dllvm=disabled -Degl=disabled -Dgles1=disabled -Dgles2=disabled -Dopengl=false -Dglx=disabled -Db_lto=false -Db_ndebug=true
-          ninja -j2 -C build-android
+          patch -p1 -i ../mesa-implement-android_stub.patch
+          if [ "$ALL_EXTENSIONS" = "true" ]; then
+            patch -p1 -i ../mesa-android-include-all-vulkan-extension.patch
+          fi
 
-      - name: Package AdrenoTools ZIP
+      - name: Compile
+        working-directory: mesa-${{ inputs.mesa_version }}
         run: |
-          mkdir package
-          cp mesa/build-android/src/freedreno/vulkan/libvulkan_freedreno.so package/vulkan.adreno.so
-          "$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" package/vulkan.adreno.so
-          cat <<EOF > package/meta.json
+          meson setup build-android --cross-file ./android-aarch64 \
+              -Dbuildtype=release \
+              -Dplatforms=android \
+              -Dplatform-sdk-version=26 \
+              -Dandroid-stub=true \
+              -Dvideo-codecs= \
+              -Dgallium-drivers= \
+              -Dglx=disabled \
+              -Degl=disabled \
+              -Dvulkan-drivers=freedreno \
+              -Dfreedreno-kmds=kgsl \
+              -Dllvm=disabled \
+              -Dvalgrind=disabled \
+              -Dlibunwind=disabled \
+              -Dlmsensors=disabled \
+              -Dbuild-tests=false \
+              -Db_lto=true \
+              -Db_ndebug=true \
+              -Dallow-broken-lto=true \
+              -Dc_link_args="-Wl,--gc-sections" \
+              -Dcpp_link_args="-Wl,--gc-sections" \
+              -Dstrip=true
+          ninja -C build-android
+
+      - name: Package dan diagnostik
+        working-directory: mesa-${{ inputs.mesa_version }}
+        run: |
+          TC="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          mkdir -p "$GITHUB_WORKSPACE/out"
+          cp build-android/src/freedreno/vulkan/libvulkan_freedreno.so .
+
+          echo "--- NEEDED / SONAME ---"
+          "$TC/llvm-readelf" -d libvulkan_freedreno.so | grep -E "NEEDED|SONAME" || true
+          echo "--- simbol penting ---"
+          "$TC/llvm-nm" -D --defined-only libvulkan_freedreno.so | grep -E "HAL_MODULE_INFO_SYM|vk_icdGetInstanceProcAddr|vk_icdNegotiate" || true
+
+          cat > meta.json <<EOF
           {
             "schemaVersion": 1,
-            "name": "Turnip 26.0 Adreno 660 (11T Pro)",
-            "description": "NDK r27c Android 13/14 Stable Build",
+            "name": "Turnip Adreno 660 ${MESA_VERSION}",
+            "description": "Mesa ${MESA_VERSION}, build khusus Adreno 660",
             "author": "Studiml",
-            "packageVersion": 1,
+            "packageVersion": ${{ github.run_number }},
             "vendor": "Mesa",
-            "driverVersion": "Vulkan 1.4 (Mesa 26.0)",
-            "minApi": 30,
-            "libraryName": "vulkan.adreno.so"
+            "driverVersion": "${MESA_VERSION}-a660",
+            "minApi": 26,
+            "libraryName": "libvulkan_freedreno.so"
           }
           EOF
-          cd package
-          zip -9 ../Turnip_26.0_Adreno660_11TPro.zip vulkan.adreno.so meta.json
 
-      - name: Upload Driver Artifact
+          zip -9 "$GITHUB_WORKSPACE/out/Turnip_${MESA_VERSION}_Adreno660.zip" libvulkan_freedreno.so meta.json
+
+      - name: Upload driver
         uses: actions/upload-artifact@v4
         with:
-          name: Turnip_26.0_Adreno660_11TPro
-          path: Turnip_26.0_Adreno660_11TPro.zip
+          name: Turnip_${{ inputs.mesa_version }}_Adreno660
+          path: out/*.zip
+          if-no-files-found: error
