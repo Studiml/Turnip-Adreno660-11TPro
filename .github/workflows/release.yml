@@ -2,13 +2,17 @@ name: Turnip Lab A660
 
 on:
   workflow_dispatch:
+    inputs:
+      big_gmem:
+        description: "Aktifkan flag big_gmem secara default"
+        type: boolean
+        default: true
 
 permissions:
   contents: write
 
 env:
   MESA_VERSION: "26.3.1"
-  SUFFIX: a660-profiled
   PATCH_BASE: https://raw.githubusercontent.com/Studiml/mesa-turnip-android-driver/master
 
 jobs:
@@ -16,6 +20,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
+      - name: Tentukan suffix varian
+        run: |
+          if [ "${{ inputs.big_gmem }}" = "true" ]; then
+            echo "SUFFIX=a660-prefer-gmem-biggmem" >> "$GITHUB_ENV"
+          else
+            echo "SUFFIX=a660-prefer-gmem" >> "$GITHUB_ENV"
+          fi
+
       - name: Install dependencies
         run: |
           sudo apt-get update
@@ -43,6 +55,12 @@ jobs:
           strip = ['$TC/llvm-strip', '-s']
           pkg-config = ['env', 'PKG_CONFIG_LIBDIR=$ANDROID_NDK_LATEST_HOME/pkg-config', '/usr/bin/pkg-config']
 
+          [built-in options]
+          c_args = ['-march=armv8.2-a+lse+dotprod+fp16', '-mtune=cortex-a78', '-fno-semantic-interposition', '-ffunction-sections', '-fdata-sections']
+          cpp_args = ['-march=armv8.2-a+lse+dotprod+fp16', '-mtune=cortex-a78', '-fno-semantic-interposition', '-ffunction-sections', '-fdata-sections']
+          c_link_args = ['-Wl,--gc-sections', '-Wl,--icf=safe', '-Wl,-O2', '-Wl,--as-needed']
+          cpp_link_args = ['-Wl,--gc-sections', '-Wl,--icf=safe', '-Wl,-O2', '-Wl,--as-needed']
+
           [host_machine]
           system = 'android'
           cpu_family = 'aarch64'
@@ -56,21 +74,40 @@ jobs:
           patch -p1 -i ../mesa-implement-android_stub.patch
           patch -p1 -i ../mesa-android-include-all-vulkan-extension.patch
 
-      - name: Autotune profiled
+      - name: Autotune prefer_gmem & big_gmem
         working-directory: mesa-${{ env.MESA_VERSION }}
         run: |
           python3 - <<'PY'
-          import pathlib, sys
+          import os, pathlib, re, sys
+
           p = pathlib.Path("src/freedreno/vulkan/tu_autotune.cc")
           t = p.read_text()
+
+          # 1. Ubah algoritma default ke PREFER_GMEM
           old = "DEFAULT = BANDWIDTH"
           n = t.count(old)
           if n != 1:
               sys.exit(f"Diharapkan 1 kecocokan untuk {old!r}, ditemukan {n}")
-          p.write_text(t.replace(old, "DEFAULT = PROFILED"))
-          print("OK: autotune default -> PROFILED")
+          t = t.replace(old, "DEFAULT = PREFER_GMEM")
+          print("OK: autotune default -> PREFER_GMEM")
+
+          # 2. Aktifkan big_gmem secara default jika dipilih
+          if "${{ inputs.big_gmem }}" == "true":
+              m_flag = re.search(r'"big_gmem"\s*,\s*([A-Za-z0-9_]+)', t)
+              if not m_flag:
+                  sys.exit("Gagal menemukan definisi flag 'big_gmem' di tu_autotune.cc")
+              flag_enum = m_flag.group(1)
+
+              pattern = r'(debug_get_flags_option\(\s*"TU_AUTOTUNE_FLAGS"\s*,\s*[^,]+,\s*)0(\s*\))'
+              t_new, count = re.subn(pattern, rf'\g<1>{flag_enum}\g<2>', t)
+              if count != 1:
+                  sys.exit(f"Gagal patch default TU_AUTOTUNE_FLAGS (ditemukan {count} kecocokan)")
+              t = t_new
+              print(f"OK: TU_AUTOTUNE_FLAGS default -> {flag_enum}")
+
+          p.write_text(t)
           PY
-          grep -n "DEFAULT = " src/freedreno/vulkan/tu_autotune.cc
+          grep -n -E "DEFAULT = |TU_AUTOTUNE_FLAGS" src/freedreno/vulkan/tu_autotune.cc
 
       - name: Compile
         working-directory: mesa-${{ env.MESA_VERSION }}
@@ -84,6 +121,9 @@ jobs:
               -Dgallium-drivers= \
               -Dglx=disabled \
               -Degl=disabled \
+              -Dgles1=disabled \
+              -Dgles2=disabled \
+              -Dopengl=false \
               -Dvulkan-drivers=freedreno \
               -Dfreedreno-kmds=kgsl \
               -Dllvm=disabled \
@@ -92,10 +132,9 @@ jobs:
               -Dlmsensors=disabled \
               -Dbuild-tests=false \
               -Db_lto=true \
+              -Db_lto_mode=thin \
               -Db_ndebug=true \
               -Dallow-broken-lto=true \
-              -Dc_link_args="-Wl,--gc-sections" \
-              -Dcpp_link_args="-Wl,--gc-sections" \
               -Dstrip=true
           ninja -C build-android
 
@@ -129,7 +168,7 @@ jobs:
           name: Turnip ${{ env.MESA_VERSION }} ${{ env.SUFFIX }}
           prerelease: true
           body: |
-            Mesa ${{ env.MESA_VERSION }}, varian ${{ env.SUFFIX }} (autotune: profiled)
+            Mesa ${{ env.MESA_VERSION }}, varian ${{ env.SUFFIX }} (autotune: prefer_gmem, big_gmem: ${{ inputs.big_gmem }})
 
             Dibangun oleh: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           files: out/*.zip
