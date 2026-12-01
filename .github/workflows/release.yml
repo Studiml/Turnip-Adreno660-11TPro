@@ -78,7 +78,7 @@ jobs:
         working-directory: mesa-${{ env.MESA_VERSION }}
         run: |
           python3 - <<'PY'
-          import os, pathlib, re, sys
+          import pathlib, re, sys
 
           p = pathlib.Path("src/freedreno/vulkan/tu_autotune.cc")
           t = p.read_text()
@@ -97,10 +97,21 @@ jobs:
               if not m_flag:
                   sys.exit("Gagal menemukan definisi flag 'big_gmem' di tu_autotune.cc")
               flag_enum = m_flag.group(1)
+              print(f"INFO: enum big_gmem = {flag_enum}")
 
-              pattern = r'(debug_get_flags_option\(\s*"TU_AUTOTUNE_FLAGS"\s*,\s*[^,]+,\s*)0(\s*\))'
-              t_new, count = re.subn(pattern, rf'\g<1>{flag_enum}\g<2>', t)
+              # Cocokkan pola ("TU_AUTOTUNE_FLAGS", <table_options>, <default_val>)
+              pattern = r'("TU_AUTOTUNE_FLAGS"\s*,\s*[^,]+,\s*)([^)]+?)(\s*\))'
+              def repl(m):
+                  orig = m.group(2).strip()
+                  new_val = flag_enum if orig in ("0", "0u", "0U", "0ull", "0ULL") else f"({orig} | {flag_enum})"
+                  return f"{m.group(1)}{new_val}{m.group(3)}"
+
+              t_new, count = re.subn(pattern, repl, t, flags=re.DOTALL)
               if count != 1:
+                  print("--- Konteks TU_AUTOTUNE_FLAGS di tu_autotune.cc ---")
+                  for i, line in enumerate(t.splitlines(), 1):
+                      if "TU_AUTOTUNE_FLAGS" in line or "big_gmem" in line:
+                          print(f"{i}: {line}")
                   sys.exit(f"Gagal patch default TU_AUTOTUNE_FLAGS (ditemukan {count} kecocokan)")
               t = t_new
               print(f"OK: TU_AUTOTUNE_FLAGS default -> {flag_enum}")
@@ -147,8 +158,8 @@ jobs:
           cat > meta.json <<EOF
           {
             "schemaVersion": 1,
-            "name": "[${SUFFIX}] Turnip ${MESA_VERSION}",
-            "description": "Mesa ${MESA_VERSION}, varian ${SUFFIX}",
+            "name": "[${SUFFIX}] Turnip${MESA_VERSION}",
+            "description": "Mesa ${MESA_VERSION}, varian${SUFFIX}",
             "author": "Studiml",
             "packageVersion": ${{ github.run_number }},
             "vendor": "Mesa",
