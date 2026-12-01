@@ -3,12 +3,8 @@ name: Turnip Lab A660
 on:
   workflow_dispatch:
     inputs:
-      big_gmem:
-        description: "Aktifkan flag big_gmem secara default"
-        type: boolean
-        default: true
       inspect_only:
-        description: "Cek source & tes patch saja (tanpa compile/release)"
+        description: "Cek source saja (tanpa compile/release)"
         type: boolean
         default: false
 
@@ -17,6 +13,7 @@ permissions:
 
 env:
   MESA_VERSION: "26.3.1"
+  SUFFIX: a660-bandwidth
   PATCH_BASE: https://raw.githubusercontent.com/Studiml/mesa-turnip-android-driver/master
 
 jobs:
@@ -24,14 +21,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
-      - name: Tentukan suffix
-        run: |
-          if [ "${{ inputs.big_gmem }}" = "true" ]; then
-            echo "SUFFIX=a660-prefer-gmem-biggmem" >> "$GITHUB_ENV"
-          else
-            echo "SUFFIX=a660-prefer-gmem" >> "$GITHUB_ENV"
-          fi
-
       - name: Install dependencies
         if: ${{ !inputs.inspect_only }}
         run: |
@@ -80,42 +69,17 @@ jobs:
           patch -p1 -i ../mesa-implement-android_stub.patch
           patch -p1 -i ../mesa-android-include-all-vulkan-extension.patch
 
-      - name: Inspect source (tu_autotune.cc)
-        if: ${{ inputs.inspect_only }}
+      - name: Verifikasi autotune bandwidth
         working-directory: mesa-${{ env.MESA_VERSION }}
         run: |
-          echo "=== DEFAULT & ALGO ==="
-          grep -n -C 5 "DEFAULT = " src/freedreno/vulkan/tu_autotune.cc || true
-          echo "=== TU_AUTOTUNE_FLAGS (baris 290-345) ==="
-          nl -ba src/freedreno/vulkan/tu_autotune.cc | sed -n '290,345p'
-          echo "=== Pemakaian BIG_GMEM & supported_mod_flags ==="
-          grep -n -C 4 -E "BIG_GMEM|big_gmem|supported_mod_flags" src/freedreno/vulkan/tu_autotune.cc || true
-
-      - name: Autotune prefer_gmem & big_gmem
-        working-directory: mesa-${{ env.MESA_VERSION }}
-        run: |
-          cp src/freedreno/vulkan/tu_autotune.cc src/freedreno/vulkan/tu_autotune.cc.orig
           python3 - <<'PY'
           import pathlib, sys
-          p = pathlib.Path("src/freedreno/vulkan/tu_autotune.cc")
-          t = p.read_text()
-
-          old_algo = "DEFAULT = BANDWIDTH"
-          if t.count(old_algo) != 1:
-              sys.exit(f"Gagal patch DEFAULT (ditemukan {t.count(old_algo)})")
-          t = t.replace(old_algo, "DEFAULT = PREFER_GMEM")
-
-          if "${{ inputs.big_gmem }}" == "true":
-              old_flag = 'const char *flags_env_str = os_get_option("TU_AUTOTUNE_FLAGS");'
-              if t.count(old_flag) != 1:
-                  sys.exit(f"Gagal patch TU_AUTOTUNE_FLAGS (ditemukan {t.count(old_flag)})")
-              t = t.replace(old_flag, old_flag + '\n      if (!flags_env_str) flags_env_str = "big_gmem";')
-
-          p.write_text(t)
-          print("OK: patch autotune selesai")
+          t = pathlib.Path("src/freedreno/vulkan/tu_autotune.cc").read_text()
+          if t.count("DEFAULT = BANDWIDTH") != 1:
+              sys.exit("DEFAULT = BANDWIDTH tidak ditemukan")
+          print("OK: autotune default = BANDWIDTH")
           PY
-          diff -u src/freedreno/vulkan/tu_autotune.cc.orig src/freedreno/vulkan/tu_autotune.cc || true
-          rm -f src/freedreno/vulkan/tu_autotune.cc.orig
+          grep -n "DEFAULT = " src/freedreno/vulkan/tu_autotune.cc
 
       - name: Compile
         if: ${{ !inputs.inspect_only }}
@@ -174,7 +138,7 @@ jobs:
           name: Turnip ${{ env.MESA_VERSION }} ${{ env.SUFFIX }}
           prerelease: true
           body: |
-            Mesa ${{ env.MESA_VERSION }}, varian ${{ env.SUFFIX }} (autotune: prefer_gmem, big_gmem: ${{ inputs.big_gmem }})
+            Mesa ${{ env.MESA_VERSION }}, varian ${{ env.SUFFIX }} (autotune: bandwidth)
 
             Dibangun oleh: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           files: out/*.zip
