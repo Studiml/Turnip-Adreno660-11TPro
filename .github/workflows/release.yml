@@ -55,28 +55,30 @@ jobs:
           EOF
           patch -p1 -i ../mesa-implement-android_stub.patch
           patch -p1 -i ../mesa-android-include-all-vulkan-extension.patch
-      - name: Autotune prefer_gmem & big_gmem
+            - name: Autotune prefer_gmem & big_gmem
         working-directory: mesa-${{ env.MESA_VERSION }}
         run: |
           python3 - <<'PY'
-          import pathlib, re, sys
+          import pathlib, sys
           p = pathlib.Path("src/freedreno/vulkan/tu_autotune.cc")
           t = p.read_text()
-          if t.count("DEFAULT = BANDWIDTH") != 1: sys.exit("Gagal patch DEFAULT")
+
+          if t.count("DEFAULT = BANDWIDTH") != 1:
+              sys.exit("Gagal patch DEFAULT")
           t = t.replace("DEFAULT = BANDWIDTH", "DEFAULT = PREFER_GMEM")
+
           if "${{ inputs.big_gmem }}" == "true":
-              m = re.search(r'"big_gmem"\s*,\s*([A-Za-z0-9_]+)', t)
-              if not m: sys.exit("Enum big_gmem tidak ditemukan")
-              f = m.group(1)
-              t, c = re.subn(r'("TU_AUTOTUNE_FLAGS"\s*,\s*[^,]+,\s*)([^)]+?)(\s*\))',
-                             lambda x: f"{x.group(1)}{f if x.group(2).strip() in ('0','0u','0U','0ull','0ULL') else f'({x.group(2).strip()} | {f})'}{x.group(3)}",
-                             t, flags=re.DOTALL)
-              if c != 1:
-                  print("\n".join(f"{i}: {l}" for i,l in enumerate(t.splitlines(),1) if "TU_AUTOTUNE_FLAGS" in l or "big_gmem" in l))
-                  sys.exit(f"Gagal patch TU_AUTOTUNE_FLAGS (ketemu {c})")
+              old = 'const char *flags_env_str = os_get_option("TU_AUTOTUNE_FLAGS");'
+              new = old + ' if (!flags_env_str) flags_env_str = "big_gmem";'
+              if t.count(old) != 1:
+                  sys.exit("Gagal patch TU_AUTOTUNE_FLAGS")
+              t = t.replace(old, new)
+
           p.write_text(t)
+          print("OK: patch autotune berhasil")
           PY
           grep -n -E "DEFAULT = |TU_AUTOTUNE_FLAGS" src/freedreno/vulkan/tu_autotune.cc
+
 
       - name: Compile & Package
         working-directory: mesa-${{ env.MESA_VERSION }}
