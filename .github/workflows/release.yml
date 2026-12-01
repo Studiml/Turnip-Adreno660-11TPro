@@ -1,17 +1,14 @@
 name: Turnip Lab A660
+
 on:
   workflow_dispatch:
-    inputs:
-      big_gmem:
-        description: "Aktifkan big_gmem default"
-        type: boolean
-        default: true
 
 permissions:
   contents: write
 
 env:
   MESA_VERSION: "26.3.1"
+  SUFFIX: a660-profiled
   PATCH_BASE: https://raw.githubusercontent.com/Studiml/mesa-turnip-android-driver/master
 
 jobs:
@@ -19,17 +16,20 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
-      - name: Setup & Unduh
+      - name: Install dependencies
         run: |
-          [ "${{ inputs.big_gmem }}" = "true" ] && S="a660-prefer-gmem-biggmem" || S="a660-prefer-gmem"
-          echo "SUFFIX=$S" >> "$GITHUB_ENV"
-          sudo apt-get update && sudo apt-get install -y meson patchelf python3-pip flex bison python3-mako python-is-python3 glslang-tools zip
+          sudo apt-get update
+          sudo apt-get install -y meson patchelf python3-pip flex bison python3-mako python-is-python3 glslang-tools zip
           pip3 install -U meson --user
+
+      - name: Unduh Mesa dan patch
+        run: |
           wget -q "https://archive.mesa3d.org/mesa-${MESA_VERSION}.tar.xz"
           tar -xf "mesa-${MESA_VERSION}.tar.xz"
-          wget -q "$PATCH_BASE/mesa-implement-android_stub.patch" "$PATCH_BASE/mesa-android-include-all-vulkan-extension.patch"
+          wget -q "$PATCH_BASE/mesa-implement-android_stub.patch"
+          wget -q "$PATCH_BASE/mesa-android-include-all-vulkan-extension.patch"
 
-      - name: Cross file & Patch
+      - name: Cross file
         working-directory: mesa-${{ env.MESA_VERSION }}
         run: |
           TC="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
@@ -42,54 +42,83 @@ jobs:
           cpp_ld = 'lld'
           strip = ['$TC/llvm-strip', '-s']
           pkg-config = ['env', 'PKG_CONFIG_LIBDIR=$ANDROID_NDK_LATEST_HOME/pkg-config', '/usr/bin/pkg-config']
-          [built-in options]
-          c_args = ['-march=armv8.2-a+lse+dotprod+fp16', '-mtune=cortex-a78', '-fno-semantic-interposition', '-ffunction-sections', '-fdata-sections']
-          cpp_args = ['-march=armv8.2-a+lse+dotprod+fp16', '-mtune=cortex-a78', '-fno-semantic-interposition', '-ffunction-sections', '-fdata-sections']
-          c_link_args = ['-Wl,--gc-sections', '-Wl,--icf=safe', '-Wl,-O2', '-Wl,--as-needed']
-          cpp_link_args = ['-Wl,--gc-sections', '-Wl,--icf=safe', '-Wl,-O2', '-Wl,--as-needed']
+
           [host_machine]
           system = 'android'
           cpu_family = 'aarch64'
           cpu = 'armv8'
           endian = 'little'
           EOF
+
+      - name: Terapkan patch
+        working-directory: mesa-${{ env.MESA_VERSION }}
+        run: |
           patch -p1 -i ../mesa-implement-android_stub.patch
           patch -p1 -i ../mesa-android-include-all-vulkan-extension.patch
-            - name: Autotune prefer_gmem & big_gmem
+
+      - name: Autotune profiled
         working-directory: mesa-${{ env.MESA_VERSION }}
         run: |
           python3 - <<'PY'
           import pathlib, sys
           p = pathlib.Path("src/freedreno/vulkan/tu_autotune.cc")
           t = p.read_text()
-
-          if t.count("DEFAULT = BANDWIDTH") != 1:
-              sys.exit("Gagal patch DEFAULT")
-          t = t.replace("DEFAULT = BANDWIDTH", "DEFAULT = PREFER_GMEM")
-
-          if "${{ inputs.big_gmem }}" == "true":
-              old = 'const char *flags_env_str = os_get_option("TU_AUTOTUNE_FLAGS");'
-              new = old + ' if (!flags_env_str) flags_env_str = "big_gmem";'
-              if t.count(old) != 1:
-                  sys.exit("Gagal patch TU_AUTOTUNE_FLAGS")
-              t = t.replace(old, new)
-
-          p.write_text(t)
-          print("OK: patch autotune berhasil")
+          old = "DEFAULT = BANDWIDTH"
+          n = t.count(old)
+          if n != 1:
+              sys.exit(f"Diharapkan 1 kecocokan untuk {old!r}, ditemukan {n}")
+          p.write_text(t.replace(old, "DEFAULT = PROFILED"))
+          print("OK: autotune default -> PROFILED")
           PY
-          grep -n -E "DEFAULT = |TU_AUTOTUNE_FLAGS" src/freedreno/vulkan/tu_autotune.cc
+          grep -n "DEFAULT = " src/freedreno/vulkan/tu_autotune.cc
 
-
-      - name: Compile & Package
+      - name: Compile
         working-directory: mesa-${{ env.MESA_VERSION }}
         run: |
-          meson setup build-android --cross-file ./android-aarch64 -Dbuildtype=release -Dplatforms=android -Dplatform-sdk-version=26 -Dandroid-stub=true -Dvideo-codecs= -Dgallium-drivers= -Dglx=disabled -Degl=disabled -Dgles1=disabled -Dgles2=disabled -Dopengl=false -Dvulkan-drivers=freedreno -Dfreedreno-kmds=kgsl -Dllvm=disabled -Dvalgrind=disabled -Dlibunwind=disabled -Dlmsensors=disabled -Dbuild-tests=false -Db_lto=true -Db_lto_mode=thin -Db_ndebug=true -Dallow-broken-lto=true -Dstrip=true
+          meson setup build-android --cross-file ./android-aarch64 \
+              -Dbuildtype=release \
+              -Dplatforms=android \
+              -Dplatform-sdk-version=26 \
+              -Dandroid-stub=true \
+              -Dvideo-codecs= \
+              -Dgallium-drivers= \
+              -Dglx=disabled \
+              -Degl=disabled \
+              -Dvulkan-drivers=freedreno \
+              -Dfreedreno-kmds=kgsl \
+              -Dllvm=disabled \
+              -Dvalgrind=disabled \
+              -Dlibunwind=disabled \
+              -Dlmsensors=disabled \
+              -Dbuild-tests=false \
+              -Db_lto=true \
+              -Db_ndebug=true \
+              -Dallow-broken-lto=true \
+              -Dc_link_args="-Wl,--gc-sections" \
+              -Dcpp_link_args="-Wl,--gc-sections" \
+              -Dstrip=true
           ninja -C build-android
+
+      - name: Package
+        working-directory: mesa-${{ env.MESA_VERSION }}
+        run: |
           mkdir -p "$GITHUB_WORKSPACE/out"
           cp build-android/src/freedreno/vulkan/libvulkan_freedreno.so .
+
           cat > meta.json <<EOF
-          {"schemaVersion":1,"name":"[${SUFFIX}] Turnip ${MESA_VERSION}","description":"Mesa ${MESA_VERSION}, varian ${SUFFIX}","author":"Studiml","packageVersion":${{ github.run_number }},"vendor":"Mesa","driverVersion":"${MESA_VERSION}-${SUFFIX}","minApi":26,"libraryName":"libvulkan_freedreno.so"}
+          {
+            "schemaVersion": 1,
+            "name": "[${SUFFIX}] Turnip ${MESA_VERSION}",
+            "description": "Mesa ${MESA_VERSION}, varian ${SUFFIX}",
+            "author": "Studiml",
+            "packageVersion": ${{ github.run_number }},
+            "vendor": "Mesa",
+            "driverVersion": "${MESA_VERSION}-${SUFFIX}",
+            "minApi": 26,
+            "libraryName": "libvulkan_freedreno.so"
+          }
           EOF
+
           zip -9 "$GITHUB_WORKSPACE/out/Turnip_${MESA_VERSION}_${SUFFIX}.zip" libvulkan_freedreno.so meta.json
 
       - name: Publikasikan ke Releases
@@ -99,6 +128,9 @@ jobs:
           tag_name: ${{ env.MESA_VERSION }}-${{ env.SUFFIX }}
           name: Turnip ${{ env.MESA_VERSION }} ${{ env.SUFFIX }}
           prerelease: true
-          body: "Mesa ${{ env.MESA_VERSION }}, varian ${{ env.SUFFIX }} (prefer_gmem, big_gmem: ${{ inputs.big_gmem }})"
+          body: |
+            Mesa ${{ env.MESA_VERSION }}, varian ${{ env.SUFFIX }} (autotune: profiled)
+
+            Dibangun oleh: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           files: out/*.zip
           fail_on_unmatched_files: true
