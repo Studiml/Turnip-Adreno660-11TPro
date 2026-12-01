@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       inspect_only:
-        description: "Cek source saja (tanpa compile/release)"
+        description: "Cek & dump source code saja (tanpa compile/release)"
         type: boolean
         default: false
 
@@ -68,6 +68,36 @@ jobs:
         run: |
           patch -p1 -i ../mesa-implement-android_stub.patch
           patch -p1 -i ../mesa-android-include-all-vulkan-extension.patch
+
+      - name: Inspect source (untuk disalin)
+        if: ${{ inputs.inspect_only }}
+        working-directory: mesa-${{ env.MESA_VERSION }}
+        run: |
+          echo "==================== MULAI SALIN DARI SINI ===================="
+          echo "=== 1. tu_autotune.cc (Algoritma BANDWIDTH & Heuristik GMEM) ==="
+          nl -ba src/freedreno/vulkan/tu_autotune.cc | sed -n '90,115p'
+          echo "--- Fungsi pemilihan mode render (baris 1865-1985) ---"
+          nl -ba src/freedreno/vulkan/tu_autotune.cc | sed -n '1865,1985p'
+
+          echo "=== 2. freedreno_devices.py (Profil Hardware Adreno 660) ==="
+          python3 - <<'PY'
+          import pathlib
+          p = pathlib.Path("src/freedreno/common/freedreno_devices.py")
+          if p.exists():
+              lines = p.read_text().splitlines()
+              for idx, line in enumerate(lines):
+                  if "a660" in line.lower():
+                      start = max(0, idx - 5)
+                      end = min(len(lines), idx + 55)
+                      print(f"-- Match di baris {idx+1} --")
+                      for j in range(start, end):
+                          print(f"{j+1:4d}: {lines[j]}")
+                      break
+          PY
+
+          echo "=== 3. meson.options (Opsi Freedreno & Vulkan) ==="
+          grep -n -A 5 -E "option\('(freedreno|vulkan|android-stub|shader-cache)" meson.options || true
+          echo "==================== BATAS AKHIR SALIN ===================="
 
       - name: Verifikasi autotune bandwidth
         working-directory: mesa-${{ env.MESA_VERSION }}
