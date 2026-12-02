@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       inspect_only:
-        description: "Cek source (termasuk GCM) & validasi flag saja tanpa compile"
+        description: "Cek source & validasi flag saja tanpa compile"
         type: boolean
         default: false
       autotune_algo:
@@ -17,6 +17,14 @@ on:
           - profiled_imm
           - prefer_sysmem
           - prefer_gmem
+      gcm_mode:
+        description: "IR3 Global Code Motion (0=default, 1=hemat register, 2=agresif)"
+        type: choice
+        default: "0"
+        options:
+          - "0"
+          - "1"
+          - "2"
       tu_debug:
         description: "Default TU_DEBUG (pisah koma, contoh: forcecb,hiprio)"
         type: string
@@ -60,9 +68,12 @@ jobs:
               suffix = custom if custom.startswith("a660") else f"a660-{custom}"
           else:
               parts = ["a660", clean(os.environ.get("IN_ALGO", "bandwidth"))]
+              gcm = os.environ.get("IN_GCM", "0").strip()
               tu = clean(os.environ.get("IN_TU", ""))
               ir3 = clean(os.environ.get("IN_IR3", ""))
               dri = os.environ.get("IN_DRI", "").strip()
+              if gcm in ("1", "2"):
+                  parts.append(f"gcm{gcm}")
               if tu:
                   parts.append(tu)
               if ir3:
@@ -78,6 +89,7 @@ jobs:
         env:
           IN_CUSTOM: ${{ inputs.custom_suffix }}
           IN_ALGO: ${{ inputs.autotune_algo }}
+          IN_GCM: ${{ inputs.gcm_mode }}
           IN_TU: ${{ inputs.tu_debug }}
           IN_IR3: ${{ inputs.ir3_debug }}
           IN_DRI: ${{ inputs.driconf_opts }}
@@ -130,24 +142,11 @@ jobs:
           patch -p1 -i ../mesa-implement-android_stub.patch
           patch -p1 -i ../mesa-android-include-all-vulkan-extension.patch
 
-      - name: Inspect source (GCM di ir3_nir.c & TU_DEBUG init)
-        if: ${{ inputs.inspect_only }}
-        working-directory: mesa-${{ env.MESA_VERSION }}
-        run: |
-          echo "==================== MULAI SALIN DARI SINI ===================="
-          echo "=== 1. Kode GCM di src/freedreno/ir3/ir3_nir.c ==="
-          nl -ba src/freedreno/ir3/ir3_nir.c | sed -n '300,395p'
-          echo "--- Semua referensi GCM / nir_opt_gcm di ir3 ---"
-          grep -rn -C 3 -E '("GCM"|nir_opt_gcm)' src/freedreno/ir3/ || true
-
-          echo "=== 2. Pembacaan TU_DEBUG di src/freedreno/vulkan/tu_util.cc ==="
-          nl -ba src/freedreno/vulkan/tu_util.cc | sed -n '120,165p'
-          echo "==================== BATAS AKHIR SALIN ===================="
-
-      - name: Terapkan eksperimen lab (Autotune, TU_DEBUG, IR3, driconf)
+      - name: Terapkan eksperimen lab (Autotune, GCM, TU_DEBUG, IR3, driconf)
         working-directory: mesa-${{ env.MESA_VERSION }}
         env:
           IN_ALGO: ${{ inputs.autotune_algo }}
+          IN_GCM: ${{ inputs.gcm_mode }}
           IN_TU: ${{ inputs.tu_debug }}
           IN_IR3: ${{ inputs.ir3_debug }}
           IN_DRI: ${{ inputs.driconf_opts }}
@@ -164,7 +163,18 @@ jobs:
           p_at.write_text(t_at.replace("DEFAULT = BANDWIDTH", f"DEFAULT = {algo}"))
           print(f"[OK] Autotune default -> {algo}")
 
-          # 2. Default TU_DEBUG (tetap bisa di-override env var saat runtime)
+          # 2. IR3 Global Code Motion (GCM)
+          gcm_val = os.environ.get("IN_GCM", "0").strip()
+          if gcm_val in ("1", "2"):
+              p_nir = pathlib.Path("src/freedreno/ir3/ir3_nir.c")
+              t_nir = p_nir.read_text()
+              old_gcm = 'debug_get_num_option("GCM", 0)'
+              if t_nir.count(old_gcm) != 1:
+                  sys.exit("Gagal menemukan debug_get_num_option(\"GCM\", 0) di ir3_nir.c")
+              p_nir.write_text(t_nir.replace(old_gcm, f'debug_get_num_option("GCM", {gcm_val})'))
+              print(f"[OK] Default IR3 GCM -> {gcm_val}")
+
+          # 3. Default TU_DEBUG (tetap bisa di-override env var saat runtime)
           tu_raw = os.environ.get("IN_TU", "").strip()
           if tu_raw:
               p_tu = pathlib.Path("src/freedreno/vulkan/tu_util.cc")
@@ -175,19 +185,14 @@ jobs:
               if bad_tu:
                   sys.exit(f"Flag TU_DEBUG tidak dikenal: {bad_tu}. Valid: {sorted(valid_tu)}")
               joined_tu = ",".join(chosen_tu)
-              replaced = False
-              for fn in ("os_get_option", "getenv"):
-                  target = f'{fn}("TU_DEBUG")'
-                  if target in t_tu:
-                      t_tu = t_tu.replace(target, f'({target} ? {target} : "{joined_tu}")', 1)
-                      replaced = True
-                      break
-              if not replaced:
-                  sys.exit("Gagal menemukan pemanggilan TU_DEBUG di tu_util.cc")
+              target = 'os_get_option("TU_DEBUG")'
+              if target not in t_tu:
+                  sys.exit("Gagal menemukan os_get_option(\"TU_DEBUG\") di tu_util.cc")
+              t_tu = t_tu.replace(target, f'({target} ? {target} : "{joined_tu}")', 1)
               p_tu.write_text(t_tu)
               print(f"[OK] Default TU_DEBUG -> {joined_tu}")
 
-          # 3. Default IR3_SHADER_DEBUG
+          # 4. Default IR3_SHADER_DEBUG
           ir3_raw = os.environ.get("IN_IR3", "").strip()
           if ir3_raw:
               p_ir3 = pathlib.Path("src/freedreno/ir3/ir3_compiler.c")
@@ -198,14 +203,14 @@ jobs:
               if bad_ir3:
                   sys.exit(f"Flag IR3_SHADER_DEBUG tidak dikenal: {bad_ir3}. Valid: {sorted(mapping)}")
               mask_expr = " | ".join(mapping[x] for x in chosen_ir3)
-              pat = r'(DEBUG_GET_ONCE_FLAGS_OPTION\s*\(\s*ir3_shader_debug\s*,\s*"IR3_SHADER_DEBUG"\s*,\s*shader_debug_options\s*,\s*)0(\s*\))'
+              pat = r'(DEBUG_GET_ONCE_FLAGS_OPTION\s*\(\s*ir3_shader_debug\s*,\s*"IR3_SHADER_DEBUG"\s*,\s*shader_debug_options\s*,\s*)0[uUlL]*(\s*\))'
               t_ir3_new, n = re.subn(pat, rf'\g<1>({mask_expr})\g<2>', t_ir3, count=1)
               if n != 1:
                   sys.exit("Gagal memodifikasi DEBUG_GET_ONCE_FLAGS_OPTION(ir3_shader_debug)")
               p_ir3.write_text(t_ir3_new)
               print(f"[OK] Default IR3_SHADER_DEBUG -> {','.join(chosen_ir3)} ({mask_expr})")
 
-          # 4. Global driconf override di 00-turnip-defaults.conf
+          # 5. Global driconf override di 00-turnip-defaults.conf
           dri_raw = os.environ.get("IN_DRI", "").strip()
           if dri_raw:
               p_dri = pathlib.Path("src/freedreno/vulkan/00-turnip-defaults.conf")
@@ -222,8 +227,8 @@ jobs:
               block = (
                   '    <device driver="turnip">\n'
                   '        <application name="Turnip Lab Global" application_name_match=".*">\n'
-                  + "\n".join(opts_xml) + "\n'
-                  '        </application>'
+                  + "\n".join(opts_xml)
+                  + '\n        </application>'
               )
               if '<device driver="turnip">' not in t_dri:
                   sys.exit('Tag <device driver="turnip"> tidak ditemukan di 00-turnip-defaults.conf')
@@ -293,6 +298,7 @@ jobs:
           body: |
             Mesa ${{ env.MESA_VERSION }}, varian `${{ steps.meta.outputs.suffix }}`
             - Autotune: `${{ inputs.autotune_algo }}`
+            - IR3 GCM: `${{ inputs.gcm_mode }}`
             - Default `TU_DEBUG`: `${{ inputs.tu_debug || 'default' }}`
             - Default `IR3_SHADER_DEBUG`: `${{ inputs.ir3_debug || 'default' }}`
             - Global `driconf`: `${{ inputs.driconf_opts || 'default' }}`
