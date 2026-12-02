@@ -69,123 +69,76 @@ jobs:
           patch -p1 -i ../mesa-implement-android_stub.patch
           patch -p1 -i ../mesa-android-include-all-vulkan-extension.patch
 
-      - name: Inspect source (TU_DEBUG, IR3, drirc, A660)
+      - name: Inspect source (DRI_CONF_TU, IR3, Env tersembunyi)
         if: ${{ inputs.inspect_only }}
         working-directory: mesa-${{ env.MESA_VERSION }}
         run: |
           echo "==================== MULAI SALIN DARI SINI ===================="
-
-          echo "=== 1. Tabel TU_DEBUG ==="
-          TU_DBG_FILE=$(grep -rl "tu_debug_options\[\]" src/freedreno/vulkan/ | head -n 1)
-          if [ -n "$TU_DBG_FILE" ]; then
-            echo "File: $TU_DBG_FILE"
-            grep -n -A 60 "tu_debug_options\[\]" "$TU_DBG_FILE"
-          else
-            grep -rn -A 50 "debug_control.*tu_debug" src/freedreno/vulkan/ || true
-          fi
-
-          echo "=== 2. Tabel IR3_SHADER_DEBUG ==="
-          IR3_DBG_FILE=$(grep -rl "ir3_debug_options\[\]" src/freedreno/ir3/ | head -n 1)
-          if [ -n "$IR3_DBG_FILE" ]; then
-            echo "File: $IR3_DBG_FILE"
-            grep -n -A 50 "ir3_debug_options\[\]" "$IR3_DBG_FILE"
-          fi
-
-          echo "=== 3. Daftar Opsi driconf (driinfo_freedreno.h) ==="
-          find src/freedreno -name "*driinfo*" -exec head -n 120 {} + || true
-
-          echo "=== 4. Profil Game Default (00-turnip-defaults.conf) ==="
-          cat src/freedreno/vulkan/00-turnip-defaults.conf 2>/dev/null || find src/freedreno -name "*turnip*defaults*.conf" -exec cat {} + || true
-
-          echo "=== 5. Profil Hardware Adreno 660 (GPUId(660)) ==="
           python3 - <<'PY'
-          import pathlib
-          p = pathlib.Path("src/freedreno/common/freedreno_devices.py")
-          if p.exists():
-              lines = p.read_text().splitlines()
-              for idx, line in enumerate(lines):
-                  if "GPUId(660)" in line:
-                      start = max(0, idx - 35)
-                      end = min(len(lines), idx + 45)
-                      print(f"-- Blok GPUId(660) di baris {idx+1} --")
-                      for j in range(start, end):
-                          print(f"{j+1:4d}: {lines[j]}")
-                      break
-          PY
+          import pathlib, re
 
+          print("=== 1. Definisi DRI_CONF_TU di src/util/driconf.h ===")
+          driconf = pathlib.Path("src/util/driconf.h")
+          if driconf.exists():
+              lines = driconf.read_text().splitlines()
+              i = 0
+              found = 0
+              while i < len(lines):
+                  if re.search(r"#define\s+DRI_CONF_TU_", lines[i]):
+                      found += 1
+                      print(f"{i+1:4d}: {lines[i]}")
+                      while lines[i].rstrip().endswith("\\") and i + 1 < len(lines):
+                          i += 1
+                          print(f"{i+1:4d}: {lines[i]}")
+                  i += 1
+              if not found:
+                  print("(Tidak ditemukan #define DRI_CONF_TU_)")
+          else:
+              print("(src/util/driconf.h tidak ditemukan)")
+
+          print("\n=== 2. Daftar driconf yang diregistrasi Turnip (src/freedreno/vulkan/) ===")
+          for p in sorted(pathlib.Path("src/freedreno/vulkan").rglob("*")):
+              if p.suffix in {".c", ".cc", ".h"}:
+                  txt = p.read_text(errors="ignore")
+                  if "DRI_CONF_SECTION" in txt:
+                      print(f"-- File: {p} --")
+                      lines = txt.splitlines()
+                      in_block = False
+                      for idx, line in enumerate(lines):
+                          if "driOptionDescription" in line or "DRI_CONF_SECTION" in line:
+                              in_block = True
+                          if in_block:
+                              print(f"{idx+1:4d}: {line}")
+                              if "};" in line:
+                                  in_block = False
+                                  print("---")
+
+          print("\n=== 3. Tabel Debug Compiler IR3 (IR3_SHADER_DEBUG) ===")
+          for p in sorted(pathlib.Path("src/freedreno/ir3").rglob("*")):
+              if p.suffix in {".c", ".cc", ".h"}:
+                  txt = p.read_text(errors="ignore")
+                  if "IR3_SHADER_DEBUG" in txt or "shader_debug_options" in txt:
+                      print(f"-- File: {p} --")
+                      lines = txt.splitlines()
+                      for idx, line in enumerate(lines):
+                          if "debug_named_value" in line or "debug_control" in line:
+                              for j in range(idx, min(len(lines), idx + 80)):
+                                  print(f"{j+1:4d}: {lines[j]}")
+                                  if "};" in lines[j]:
+                                      break
+                          elif "IR3_SHADER_DEBUG" in line:
+                              print(f"{idx+1:4d}: {line}")
+
+          print("\n=== 4. Environment Variable Tersembunyi di Turnip & IR3 ===")
+          pat = re.compile(r'(debug_get_\w+_option|os_get_option|getenv)\s*\(\s*"([^"]+)"')
+          envs = {}
+          for folder in ("src/freedreno/vulkan", "src/freedreno/ir3"):
+              for p in sorted(pathlib.Path(folder).rglob("*")):
+                  if p.suffix in {".c", ".cc", ".h"}:
+                      for idx, line in enumerate(p.read_text(errors="ignore").splitlines()):
+                          for m in pat.finditer(line):
+                              envs.setdefault(m.group(2), f"{p}:{idx+1}")
+          for k in sorted(envs):
+              print(f"  {k}  ({envs[k]})")
+          PY
           echo "==================== BATAS AKHIR SALIN ===================="
-
-      - name: Verifikasi autotune bandwidth
-        working-directory: mesa-${{ env.MESA_VERSION }}
-        run: |
-          python3 - <<'PY'
-          import pathlib, sys
-          t = pathlib.Path("src/freedreno/vulkan/tu_autotune.cc").read_text()
-          if t.count("DEFAULT = BANDWIDTH") != 1:
-              sys.exit("DEFAULT = BANDWIDTH tidak ditemukan")
-          print("OK: autotune default = BANDWIDTH")
-          PY
-          grep -n "DEFAULT = " src/freedreno/vulkan/tu_autotune.cc
-
-      - name: Compile
-        if: ${{ !inputs.inspect_only }}
-        working-directory: mesa-${{ env.MESA_VERSION }}
-        run: |
-          meson setup build-android --cross-file ./android-aarch64 \
-              -Dbuildtype=release \
-              -Dplatforms=android \
-              -Dplatform-sdk-version=26 \
-              -Dandroid-stub=true \
-              -Dvideo-codecs= \
-              -Dgallium-drivers= \
-              -Dglx=disabled \
-              -Degl=disabled \
-              -Dvulkan-drivers=freedreno \
-              -Dfreedreno-kmds=kgsl \
-              -Dllvm=disabled \
-              -Dvalgrind=disabled \
-              -Dlibunwind=disabled \
-              -Dlmsensors=disabled \
-              -Dbuild-tests=false \
-              -Db_lto=true \
-              -Db_lto_mode=thin \
-              -Db_ndebug=true \
-              -Dallow-broken-lto=true \
-              -Dstrip=true
-          ninja -C build-android
-
-      - name: Package
-        if: ${{ !inputs.inspect_only }}
-        working-directory: mesa-${{ env.MESA_VERSION }}
-        run: |
-          mkdir -p "$GITHUB_WORKSPACE/out"
-          cp build-android/src/freedreno/vulkan/libvulkan_freedreno.so .
-          cat > meta.json <<EOF
-          {
-            "schemaVersion": 1,
-            "name": "[${SUFFIX}] Turnip ${MESA_VERSION}",
-            "description": "Mesa ${MESA_VERSION}, varian ${SUFFIX}",
-            "author": "Studiml",
-            "packageVersion": ${{ github.run_number }},
-            "vendor": "Mesa",
-            "driverVersion": "${MESA_VERSION}-${SUFFIX}",
-            "minApi": 26,
-            "libraryName": "libvulkan_freedreno.so"
-          }
-          EOF
-          zip -9 "$GITHUB_WORKSPACE/out/Turnip_${MESA_VERSION}_${SUFFIX}.zip" libvulkan_freedreno.so meta.json
-
-      - name: Publikasikan ke Releases
-        if: ${{ !inputs.inspect_only }}
-        uses: softprops/action-gh-release@v3
-        with:
-          token: ${{ secrets.GITHUB_TOKEN }}
-          tag_name: ${{ env.MESA_VERSION }}-${{ env.SUFFIX }}
-          name: Turnip ${{ env.MESA_VERSION }} ${{ env.SUFFIX }}
-          prerelease: true
-          body: |
-            Mesa ${{ env.MESA_VERSION }}, varian ${{ env.SUFFIX }} (autotune: bandwidth)
-
-            Dibangun oleh: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          files: out/*.zip
-          fail_on_unmatched_files: true
