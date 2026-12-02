@@ -69,34 +69,50 @@ jobs:
           patch -p1 -i ../mesa-implement-android_stub.patch
           patch -p1 -i ../mesa-android-include-all-vulkan-extension.patch
 
-      - name: Inspect source (untuk disalin)
+      - name: Inspect source (TU_DEBUG, IR3, drirc, A660)
         if: ${{ inputs.inspect_only }}
         working-directory: mesa-${{ env.MESA_VERSION }}
         run: |
           echo "==================== MULAI SALIN DARI SINI ===================="
-          echo "=== 1. tu_autotune.cc (Algoritma BANDWIDTH & Heuristik GMEM) ==="
-          nl -ba src/freedreno/vulkan/tu_autotune.cc | sed -n '90,115p'
-          echo "--- Fungsi pemilihan mode render (baris 1865-1985) ---"
-          nl -ba src/freedreno/vulkan/tu_autotune.cc | sed -n '1865,1985p'
 
-          echo "=== 2. freedreno_devices.py (Profil Hardware Adreno 660) ==="
+          echo "=== 1. Tabel TU_DEBUG ==="
+          TU_DBG_FILE=$(grep -rl "tu_debug_options\[\]" src/freedreno/vulkan/ | head -n 1)
+          if [ -n "$TU_DBG_FILE" ]; then
+            echo "File: $TU_DBG_FILE"
+            grep -n -A 60 "tu_debug_options\[\]" "$TU_DBG_FILE"
+          else
+            grep -rn -A 50 "debug_control.*tu_debug" src/freedreno/vulkan/ || true
+          fi
+
+          echo "=== 2. Tabel IR3_SHADER_DEBUG ==="
+          IR3_DBG_FILE=$(grep -rl "ir3_debug_options\[\]" src/freedreno/ir3/ | head -n 1)
+          if [ -n "$IR3_DBG_FILE" ]; then
+            echo "File: $IR3_DBG_FILE"
+            grep -n -A 50 "ir3_debug_options\[\]" "$IR3_DBG_FILE"
+          fi
+
+          echo "=== 3. Daftar Opsi driconf (driinfo_freedreno.h) ==="
+          find src/freedreno -name "*driinfo*" -exec head -n 120 {} + || true
+
+          echo "=== 4. Profil Game Default (00-turnip-defaults.conf) ==="
+          cat src/freedreno/vulkan/00-turnip-defaults.conf 2>/dev/null || find src/freedreno -name "*turnip*defaults*.conf" -exec cat {} + || true
+
+          echo "=== 5. Profil Hardware Adreno 660 (GPUId(660)) ==="
           python3 - <<'PY'
           import pathlib
           p = pathlib.Path("src/freedreno/common/freedreno_devices.py")
           if p.exists():
               lines = p.read_text().splitlines()
               for idx, line in enumerate(lines):
-                  if "a660" in line.lower():
-                      start = max(0, idx - 5)
-                      end = min(len(lines), idx + 55)
-                      print(f"-- Match di baris {idx+1} --")
+                  if "GPUId(660)" in line:
+                      start = max(0, idx - 35)
+                      end = min(len(lines), idx + 45)
+                      print(f"-- Blok GPUId(660) di baris {idx+1} --")
                       for j in range(start, end):
                           print(f"{j+1:4d}: {lines[j]}")
                       break
           PY
 
-          echo "=== 3. meson.options (Opsi Freedreno & Vulkan) ==="
-          grep -n -A 5 -E "option\('(freedreno|vulkan|android-stub|shader-cache)" meson.options || true
           echo "==================== BATAS AKHIR SALIN ===================="
 
       - name: Verifikasi autotune bandwidth
