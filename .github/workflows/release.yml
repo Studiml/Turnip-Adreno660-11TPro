@@ -4,16 +4,41 @@ on:
   workflow_dispatch:
     inputs:
       inspect_only:
-        description: "Cek & dump source code saja (tanpa compile/release)"
+        description: "Cek source (termasuk GCM) & validasi flag saja tanpa compile"
         type: boolean
         default: false
+      autotune_algo:
+        description: "Algoritma Autotune GMEM/SYSMEM"
+        type: choice
+        default: bandwidth
+        options:
+          - bandwidth
+          - profiled
+          - profiled_imm
+          - prefer_sysmem
+          - prefer_gmem
+      tu_debug:
+        description: "Default TU_DEBUG (pisah koma, contoh: forcecb,hiprio)"
+        type: string
+        default: ""
+      ir3_debug:
+        description: "Default IR3_SHADER_DEBUG (pisah koma, contoh: thread64,noaliastex)"
+        type: string
+        default: ""
+      driconf_opts:
+        description: "Opsi driconf global (pisah koma, contoh: tu_independent_icache_miss=true)"
+        type: string
+        default: ""
+      custom_suffix:
+        description: "Label varian custom (kosongkan = otomatis dari kombinasi flag)"
+        type: string
+        default: ""
 
 permissions:
   contents: write
 
 env:
   MESA_VERSION: "26.3.1"
-  SUFFIX: a660-bandwidth
   PATCH_BASE: https://raw.githubusercontent.com/Studiml/mesa-turnip-android-driver/master
 
 jobs:
@@ -21,6 +46,42 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
+      - name: Tentukan nama varian rilis
+        id: meta
+        run: |
+          python3 - <<'PY'
+          import os, re
+
+          def clean(s):
+              return re.sub(r'[^a-zA-Z0-9._-]+', '-', s.strip()).strip('-')
+
+          custom = clean(os.environ.get("IN_CUSTOM", ""))
+          if custom:
+              suffix = custom if custom.startswith("a660") else f"a660-{custom}"
+          else:
+              parts = ["a660", clean(os.environ.get("IN_ALGO", "bandwidth"))]
+              tu = clean(os.environ.get("IN_TU", ""))
+              ir3 = clean(os.environ.get("IN_IR3", ""))
+              dri = os.environ.get("IN_DRI", "").strip()
+              if tu:
+                  parts.append(tu)
+              if ir3:
+                  parts.append(ir3)
+              if dri:
+                  parts.append("driconf")
+              suffix = "-".join(p for p in parts if p)[:55].rstrip("-")
+
+          print(f"Varian build: {suffix}")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              f.write(f"suffix={suffix}\n")
+          PY
+        env:
+          IN_CUSTOM: ${{ inputs.custom_suffix }}
+          IN_ALGO: ${{ inputs.autotune_algo }}
+          IN_TU: ${{ inputs.tu_debug }}
+          IN_IR3: ${{ inputs.ir3_debug }}
+          IN_DRI: ${{ inputs.driconf_opts }}
+
       - name: Install dependencies
         if: ${{ !inputs.inspect_only }}
         run: |
@@ -63,82 +124,179 @@ jobs:
           endian = 'little'
           EOF
 
-      - name: Terapkan patch
+      - name: Terapkan patch dasar
         working-directory: mesa-${{ env.MESA_VERSION }}
         run: |
           patch -p1 -i ../mesa-implement-android_stub.patch
           patch -p1 -i ../mesa-android-include-all-vulkan-extension.patch
 
-      - name: Inspect source (DRI_CONF_TU, IR3, Env tersembunyi)
+      - name: Inspect source (GCM di ir3_nir.c & TU_DEBUG init)
         if: ${{ inputs.inspect_only }}
         working-directory: mesa-${{ env.MESA_VERSION }}
         run: |
           echo "==================== MULAI SALIN DARI SINI ===================="
-          python3 - <<'PY'
-          import pathlib, re
+          echo "=== 1. Kode GCM di src/freedreno/ir3/ir3_nir.c ==="
+          nl -ba src/freedreno/ir3/ir3_nir.c | sed -n '300,395p'
+          echo "--- Semua referensi GCM / nir_opt_gcm di ir3 ---"
+          grep -rn -C 3 -E '("GCM"|nir_opt_gcm)' src/freedreno/ir3/ || true
 
-          print("=== 1. Definisi DRI_CONF_TU di src/util/driconf.h ===")
-          driconf = pathlib.Path("src/util/driconf.h")
-          if driconf.exists():
-              lines = driconf.read_text().splitlines()
-              i = 0
-              found = 0
-              while i < len(lines):
-                  if re.search(r"#define\s+DRI_CONF_TU_", lines[i]):
-                      found += 1
-                      print(f"{i+1:4d}: {lines[i]}")
-                      while lines[i].rstrip().endswith("\\") and i + 1 < len(lines):
-                          i += 1
-                          print(f"{i+1:4d}: {lines[i]}")
-                  i += 1
-              if not found:
-                  print("(Tidak ditemukan #define DRI_CONF_TU_)")
-          else:
-              print("(src/util/driconf.h tidak ditemukan)")
-
-          print("\n=== 2. Daftar driconf yang diregistrasi Turnip (src/freedreno/vulkan/) ===")
-          for p in sorted(pathlib.Path("src/freedreno/vulkan").rglob("*")):
-              if p.suffix in {".c", ".cc", ".h"}:
-                  txt = p.read_text(errors="ignore")
-                  if "DRI_CONF_SECTION" in txt:
-                      print(f"-- File: {p} --")
-                      lines = txt.splitlines()
-                      in_block = False
-                      for idx, line in enumerate(lines):
-                          if "driOptionDescription" in line or "DRI_CONF_SECTION" in line:
-                              in_block = True
-                          if in_block:
-                              print(f"{idx+1:4d}: {line}")
-                              if "};" in line:
-                                  in_block = False
-                                  print("---")
-
-          print("\n=== 3. Tabel Debug Compiler IR3 (IR3_SHADER_DEBUG) ===")
-          for p in sorted(pathlib.Path("src/freedreno/ir3").rglob("*")):
-              if p.suffix in {".c", ".cc", ".h"}:
-                  txt = p.read_text(errors="ignore")
-                  if "IR3_SHADER_DEBUG" in txt or "shader_debug_options" in txt:
-                      print(f"-- File: {p} --")
-                      lines = txt.splitlines()
-                      for idx, line in enumerate(lines):
-                          if "debug_named_value" in line or "debug_control" in line:
-                              for j in range(idx, min(len(lines), idx + 80)):
-                                  print(f"{j+1:4d}: {lines[j]}")
-                                  if "};" in lines[j]:
-                                      break
-                          elif "IR3_SHADER_DEBUG" in line:
-                              print(f"{idx+1:4d}: {line}")
-
-          print("\n=== 4. Environment Variable Tersembunyi di Turnip & IR3 ===")
-          pat = re.compile(r'(debug_get_\w+_option|os_get_option|getenv)\s*\(\s*"([^"]+)"')
-          envs = {}
-          for folder in ("src/freedreno/vulkan", "src/freedreno/ir3"):
-              for p in sorted(pathlib.Path(folder).rglob("*")):
-                  if p.suffix in {".c", ".cc", ".h"}:
-                      for idx, line in enumerate(p.read_text(errors="ignore").splitlines()):
-                          for m in pat.finditer(line):
-                              envs.setdefault(m.group(2), f"{p}:{idx+1}")
-          for k in sorted(envs):
-              print(f"  {k}  ({envs[k]})")
-          PY
+          echo "=== 2. Pembacaan TU_DEBUG di src/freedreno/vulkan/tu_util.cc ==="
+          nl -ba src/freedreno/vulkan/tu_util.cc | sed -n '120,165p'
           echo "==================== BATAS AKHIR SALIN ===================="
+
+      - name: Terapkan eksperimen lab (Autotune, TU_DEBUG, IR3, driconf)
+        working-directory: mesa-${{ env.MESA_VERSION }}
+        env:
+          IN_ALGO: ${{ inputs.autotune_algo }}
+          IN_TU: ${{ inputs.tu_debug }}
+          IN_IR3: ${{ inputs.ir3_debug }}
+          IN_DRI: ${{ inputs.driconf_opts }}
+        run: |
+          python3 - <<'PY'
+          import os, pathlib, re, sys
+
+          # 1. Autotune algorithm
+          algo = os.environ.get("IN_ALGO", "bandwidth").strip().upper()
+          p_at = pathlib.Path("src/freedreno/vulkan/tu_autotune.cc")
+          t_at = p_at.read_text()
+          if t_at.count("DEFAULT = BANDWIDTH") != 1:
+              sys.exit("Gagal menemukan DEFAULT = BANDWIDTH di tu_autotune.cc")
+          p_at.write_text(t_at.replace("DEFAULT = BANDWIDTH", f"DEFAULT = {algo}"))
+          print(f"[OK] Autotune default -> {algo}")
+
+          # 2. Default TU_DEBUG (tetap bisa di-override env var saat runtime)
+          tu_raw = os.environ.get("IN_TU", "").strip()
+          if tu_raw:
+              p_tu = pathlib.Path("src/freedreno/vulkan/tu_util.cc")
+              t_tu = p_tu.read_text()
+              valid_tu = set(re.findall(r'\{\s*"([^"]+)"\s*,\s*TU_DEBUG_', t_tu))
+              chosen_tu = [x.strip() for x in tu_raw.split(",") if x.strip()]
+              bad_tu = [x for x in chosen_tu if x not in valid_tu]
+              if bad_tu:
+                  sys.exit(f"Flag TU_DEBUG tidak dikenal: {bad_tu}. Valid: {sorted(valid_tu)}")
+              joined_tu = ",".join(chosen_tu)
+              replaced = False
+              for fn in ("os_get_option", "getenv"):
+                  target = f'{fn}("TU_DEBUG")'
+                  if target in t_tu:
+                      t_tu = t_tu.replace(target, f'({target} ? {target} : "{joined_tu}")', 1)
+                      replaced = True
+                      break
+              if not replaced:
+                  sys.exit("Gagal menemukan pemanggilan TU_DEBUG di tu_util.cc")
+              p_tu.write_text(t_tu)
+              print(f"[OK] Default TU_DEBUG -> {joined_tu}")
+
+          # 3. Default IR3_SHADER_DEBUG
+          ir3_raw = os.environ.get("IN_IR3", "").strip()
+          if ir3_raw:
+              p_ir3 = pathlib.Path("src/freedreno/ir3/ir3_compiler.c")
+              t_ir3 = p_ir3.read_text()
+              mapping = dict(re.findall(r'\{\s*"([^"]+)"\s*,\s*(IR3_DBG_[A-Z0-9_]+)', t_ir3))
+              chosen_ir3 = [x.strip() for x in ir3_raw.split(",") if x.strip()]
+              bad_ir3 = [x for x in chosen_ir3 if x not in mapping]
+              if bad_ir3:
+                  sys.exit(f"Flag IR3_SHADER_DEBUG tidak dikenal: {bad_ir3}. Valid: {sorted(mapping)}")
+              mask_expr = " | ".join(mapping[x] for x in chosen_ir3)
+              pat = r'(DEBUG_GET_ONCE_FLAGS_OPTION\s*\(\s*ir3_shader_debug\s*,\s*"IR3_SHADER_DEBUG"\s*,\s*shader_debug_options\s*,\s*)0(\s*\))'
+              t_ir3_new, n = re.subn(pat, rf'\g<1>({mask_expr})\g<2>', t_ir3, count=1)
+              if n != 1:
+                  sys.exit("Gagal memodifikasi DEBUG_GET_ONCE_FLAGS_OPTION(ir3_shader_debug)")
+              p_ir3.write_text(t_ir3_new)
+              print(f"[OK] Default IR3_SHADER_DEBUG -> {','.join(chosen_ir3)} ({mask_expr})")
+
+          # 4. Global driconf override di 00-turnip-defaults.conf
+          dri_raw = os.environ.get("IN_DRI", "").strip()
+          if dri_raw:
+              p_dri = pathlib.Path("src/freedreno/vulkan/00-turnip-defaults.conf")
+              t_dri = p_dri.read_text()
+              opts_xml = []
+              for item in dri_raw.split(","):
+                  item = item.strip()
+                  if not item:
+                      continue
+                  if "=" not in item:
+                      sys.exit(f"Format driconf harus nama=nilai, ditemukan: {item}")
+                  k, v = [x.strip() for x in item.split("=", 1)]
+                  opts_xml.append(f'            <option name="{k}" value="{v}" />')
+              block = (
+                  '    <device driver="turnip">\n'
+                  '        <application name="Turnip Lab Global" application_name_match=".*">\n'
+                  + "\n".join(opts_xml) + "\n'
+                  '        </application>'
+              )
+              if '<device driver="turnip">' not in t_dri:
+                  sys.exit('Tag <device driver="turnip"> tidak ditemukan di 00-turnip-defaults.conf')
+              t_dri = t_dri.replace('<device driver="turnip">', block, 1)
+              p_dri.write_text(t_dri)
+              print(f"[OK] Global driconf ditambahkan: {dri_raw}")
+          PY
+
+      - name: Compile
+        if: ${{ !inputs.inspect_only }}
+        working-directory: mesa-${{ env.MESA_VERSION }}
+        run: |
+          meson setup build-android --cross-file ./android-aarch64 \
+              -Dbuildtype=release \
+              -Dplatforms=android \
+              -Dplatform-sdk-version=26 \
+              -Dandroid-stub=true \
+              -Dvideo-codecs= \
+              -Dgallium-drivers= \
+              -Dglx=disabled \
+              -Degl=disabled \
+              -Dvulkan-drivers=freedreno \
+              -Dfreedreno-kmds=kgsl \
+              -Dllvm=disabled \
+              -Dvalgrind=disabled \
+              -Dlibunwind=disabled \
+              -Dlmsensors=disabled \
+              -Dbuild-tests=false \
+              -Db_lto=true \
+              -Db_lto_mode=thin \
+              -Db_ndebug=true \
+              -Dallow-broken-lto=true \
+              -Dstrip=true
+          ninja -C build-android
+
+      - name: Package
+        if: ${{ !inputs.inspect_only }}
+        working-directory: mesa-${{ env.MESA_VERSION }}
+        env:
+          SUFFIX: ${{ steps.meta.outputs.suffix }}
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/out"
+          cp build-android/src/freedreno/vulkan/libvulkan_freedreno.so .
+          cat > meta.json <<EOF
+          {
+            "schemaVersion": 1,
+            "name": "[${SUFFIX}] Turnip ${MESA_VERSION}",
+            "description": "Mesa ${MESA_VERSION}, varian ${SUFFIX}",
+            "author": "Studiml",
+            "packageVersion": ${{ github.run_number }},
+            "vendor": "Mesa",
+            "driverVersion": "${MESA_VERSION}-${SUFFIX}",
+            "minApi": 26,
+            "libraryName": "libvulkan_freedreno.so"
+          }
+          EOF
+          zip -9 "$GITHUB_WORKSPACE/out/Turnip_${MESA_VERSION}_${SUFFIX}.zip" libvulkan_freedreno.so meta.json
+
+      - name: Publikasikan ke Releases
+        if: ${{ !inputs.inspect_only }}
+        uses: softprops/action-gh-release@v3
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          tag_name: ${{ env.MESA_VERSION }}-${{ steps.meta.outputs.suffix }}
+          name: Turnip ${{ env.MESA_VERSION }} ${{ steps.meta.outputs.suffix }}
+          prerelease: true
+          body: |
+            Mesa ${{ env.MESA_VERSION }}, varian `${{ steps.meta.outputs.suffix }}`
+            - Autotune: `${{ inputs.autotune_algo }}`
+            - Default `TU_DEBUG`: `${{ inputs.tu_debug || 'default' }}`
+            - Default `IR3_SHADER_DEBUG`: `${{ inputs.ir3_debug || 'default' }}`
+            - Global `driconf`: `${{ inputs.driconf_opts || 'default' }}`
+
+            Dibangun oleh: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          files: out/*.zip
+          fail_on_unmatched_files: true
