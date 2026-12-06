@@ -1,18 +1,17 @@
-name: Turnip Lab A660
+name: Turnip Lab A660 (AdrenoTools)
 
 on:
   workflow_dispatch:
     inputs:
-      inspect_only:    { description: "Cek source & validasi flag tanpa compile", type: boolean, default: false }
-      mesa_ref:        { description: "Versi/branch/commit Mesa (26.3.1, main, 88f3ced)", type: string, default: "26.3.1" }
-      package_format:  { description: "Format paket", type: choice, default: adrenotools, options: [adrenotools, kernelsu, both] }
-      lto_mode:        { description: "Mode LTO (default = Full LTO)", type: choice, default: default, options: [default, thin] }
-      autotune_algo:   { description: "Algoritma Autotune", type: choice, default: profiled_imm, options: [profiled_imm, profiled, bandwidth, prefer_sysmem, prefer_gmem] }
-      gcm_mode:        { description: "IR3 GCM (0=off, 1=hemat, 2=agresif)", type: choice, default: "1", options: ["0", "1", "2"] }
-      tu_debug:        { description: "Default TU_DEBUG (pisah koma)", type: string, default: "forcecb,hiprio" }
-      ir3_debug:       { description: "Default IR3_SHADER_DEBUG (kosong = wave 128)", type: string, default: "" }
-      driconf_opts:    { description: "Opsi driconf global (nama=nilai, pisah koma)", type: string, default: "tu_independent_icache_miss=true" }
-      custom_suffix:   { description: "Label custom (kosong = otomatis)", type: string, default: "" }
+      inspect_only:  { description: "Cek & dump tu_autotune/driconf/flags tanpa compile", type: boolean, default: false }
+      mesa_ref:      { description: "Versi/branch/commit Mesa (main, 26.3.1, 88f3ced)", type: string, default: "main" }
+      lto_mode:      { description: "Mode LTO (default = Full LTO, thin = cepat)", type: choice, default: default, options: [default, thin] }
+      autotune_algo: { description: "Algoritma Autotune GMEM/SYSMEM", type: choice, default: profiled_imm, options: [profiled_imm, profiled, bandwidth, prefer_sysmem, prefer_gmem] }
+      gcm_mode:      { description: "IR3 GCM (0=off, 1=hemat register, 2=agresif)", type: choice, default: "1", options: ["0", "1", "2"] }
+      tu_debug:      { description: "Default TU_DEBUG (pisah koma; contoh: forcecb,hiprio atau sysmem,hiprio)", type: string, default: "forcecb,hiprio" }
+      ir3_debug:     { description: "Default IR3_SHADER_DEBUG (kosong = wave 128 default)", type: string, default: "" }
+      driconf_opts:  { description: "Opsi driconf global (nama=nilai, pisah koma)", type: string, default: "tu_independent_icache_miss=true" }
+      custom_suffix: { description: "Label varian custom (kosong = otomatis)", type: string, default: "" }
 
 permissions:
   contents: write
@@ -25,7 +24,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
-      - name: Metadata & persiapan source
+      - name: Metadata & siapkan source Mesa
         id: meta
         env:
           IN_REF: ${{ inputs.mesa_ref }}
@@ -39,7 +38,7 @@ jobs:
           python3 - <<'PY'
           import os, re
           c = lambda s: re.sub(r'[^a-zA-Z0-9._-]+', '-', s.strip()).strip('-')
-          ref = c(os.getenv("IN_REF") or "26.3.1") or "26.3.1"
+          ref = c(os.getenv("IN_REF") or "main") or "main"
           cust = c(os.getenv("IN_CUSTOM", ""))
           if cust:
               suf = cust if cust.startswith("a660") else f"a660-{cust}"
@@ -64,9 +63,10 @@ jobs:
             wget -q "$PATCH_BASE/$f" && (cd mesa-src && patch --dry-run -p1 -i "../$f" >/dev/null 2>&1 && patch -p1 -i "../$f" || echo "Skip $f")
           done
 
-      - name: Terapkan eksperimen lab
+      - name: Inspeksi source & terapkan patch lab A660
         working-directory: mesa-src
         env:
+          INSPECT: ${{ inputs.inspect_only }}
           IN_ALGO: ${{ inputs.autotune_algo }}
           IN_GCM: ${{ inputs.gcm_mode }}
           IN_TU: ${{ inputs.tu_debug }}
@@ -76,52 +76,76 @@ jobs:
           python3 - <<'PY'
           import os, pathlib, re
 
-          # 1. Autotune
+          p_at  = pathlib.Path("src/freedreno/vulkan/tu_autotune.cc")
+          p_tu  = pathlib.Path("src/freedreno/vulkan/tu_util.cc")
+          p_dri = pathlib.Path("src/freedreno/vulkan/00-turnip-defaults.conf")
+          p_nir = pathlib.Path("src/freedreno/ir3/ir3_nir.c")
+          p_ir3 = pathlib.Path("src/freedreno/ir3/ir3_compiler.c")
+
+          # Mode dump: tampilkan konstanta autotune, driconf & flag valid sebelum patch
+          if os.getenv("INSPECT") == "true":
+              tu_flags  = sorted(set(re.findall(r'\{\s*"([^"]+)"\s*,\s*TU_DEBUG_', p_tu.read_text())))
+              ir3_flags = sorted(set(re.findall(r'\{\s*"([^"]+)"\s*,\s*IR3_DBG_', p_ir3.read_text())))
+              at_head   = "\n".join(p_at.read_text().splitlines()[:120])
+              dri_text  = p_dri.read_text()
+              report = (
+                  f"### TU_DEBUG Flags ({len(tu_flags)})\n`{', '.join(tu_flags)}`\n\n"
+                  f"### IR3_SHADER_DEBUG Flags ({len(ir3_flags)})\n`{', '.join(ir3_flags)}`\n\n"
+                  f"### tu_autotune.cc (Baris 1-120)\n```cpp\n{at_head}\n```\n\n"
+                  f"### 00-turnip-defaults.conf\n```xml\n{dri_text}\n```\n"
+              )
+              print(report)
+              if (sf := os.getenv("GITHUB_STEP_SUMMARY")):
+                  open(sf, "a").write(report)
+
+          # 1. Autotune default
           algo = (os.getenv("IN_ALGO") or "profiled_imm").strip().upper()
-          p = pathlib.Path("src/freedreno/vulkan/tu_autotune.cc"); s = p.read_text()
-          assert s.count("DEFAULT = BANDWIDTH") == 1, "DEFAULT = BANDWIDTH tidak ditemukan"
-          p.write_text(s.replace("DEFAULT = BANDWIDTH", f"DEFAULT = {algo}"))
+          s = p_at.read_text()
+          s2, n = re.subn(r'\bDEFAULT\s*=\s*[A-Z0-9_]+', f'DEFAULT = {algo}', s, count=1)
+          assert n == 1, "Enum DEFAULT autotune tidak ditemukan di tu_autotune.cc"
+          p_at.write_text(s2)
 
           # 2. IR3 GCM
           if (gcm := os.getenv("IN_GCM", "0").strip()) in ("1", "2"):
-              p = pathlib.Path("src/freedreno/ir3/ir3_nir.c"); s = p.read_text()
-              assert s.count('debug_get_num_option("GCM", 0)') == 1, "Opsi GCM tidak ditemukan"
-              p.write_text(s.replace('debug_get_num_option("GCM", 0)', f'debug_get_num_option("GCM", {gcm})'))
+              s = p_nir.read_text()
+              assert s.count('debug_get_num_option("GCM", 0)') == 1, "Opsi GCM tidak ditemukan di ir3_nir.c"
+              p_nir.write_text(s.replace('debug_get_num_option("GCM", 0)', f'debug_get_num_option("GCM", {gcm})'))
 
           # 3. Default TU_DEBUG
           if (tu := [x.strip() for x in os.getenv("IN_TU", "").split(",") if x.strip()]):
-              p = pathlib.Path("src/freedreno/vulkan/tu_util.cc"); s = p.read_text()
+              s = p_tu.read_text()
               valid = set(re.findall(r'\{\s*"([^"]+)"\s*,\s*TU_DEBUG_', s))
               assert not (bad := [x for x in tu if x not in valid]), f"TU_DEBUG tidak valid: {bad}"
               tok = 'os_get_option("TU_DEBUG")'
-              assert tok in s, "os_get_option(TU_DEBUG) tidak ditemukan"
-              p.write_text(s.replace(tok, f'({tok} ? {tok} : "{",".join(tu)}")', 1))
+              assert tok in s, "os_get_option(TU_DEBUG) tidak ditemukan di tu_util.cc"
+              p_tu.write_text(s.replace(tok, f'({tok} ? {tok} : "{",".join(tu)}")', 1))
 
           # 4. Default IR3_SHADER_DEBUG
           if (ir3 := [x.strip() for x in os.getenv("IN_IR3", "").split(",") if x.strip()]):
-              p = pathlib.Path("src/freedreno/ir3/ir3_compiler.c"); s = p.read_text()
+              s = p_ir3.read_text()
               mp = dict(re.findall(r'\{\s*"([^"]+)"\s*,\s*(IR3_DBG_[A-Z0-9_]+)', s))
               assert not (bad := [x for x in ir3 if x not in mp]), f"IR3_DEBUG tidak valid: {bad}"
               mask = " | ".join(mp[x] for x in ir3)
               s2, n = re.subn(r'(DEBUG_GET_ONCE_FLAGS_OPTION\s*\(\s*ir3_shader_debug\s*,[^,]+,[^,]+,\s*)0[uUlL]*(\s*\))', rf'\g<1>({mask})\g<2>', s, 1)
-              assert n == 1, "ir3_shader_debug tidak ditemukan"
-              p.write_text(s2)
+              assert n == 1, "ir3_shader_debug tidak ditemukan di ir3_compiler.c"
+              p_ir3.write_text(s2)
 
           # 5. Global driconf
           if (dri := [x.strip() for x in os.getenv("IN_DRI", "").split(",") if x.strip()]):
-              p = pathlib.Path("src/freedreno/vulkan/00-turnip-defaults.conf"); s = p.read_text()
+              s = p_dri.read_text()
               opts = "".join(f'            <option name="{k.strip()}" value="{v.strip()}" />\n' for k, v in (i.split("=", 1) for i in dri))
               tag = '<device driver="turnip">'
-              assert tag in s, "Tag driconf tidak ditemukan"
-              p.write_text(s.replace(tag, f'{tag}\n        <application name="Turnip Lab Global" application_name_match=".*">\n{opts}        </application>', 1))
-          print("[OK] Semua eksperimen lab berhasil diterapkan.")
+              assert tag in s, "Tag <device driver=\"turnip\"> tidak ditemukan"
+              p_dri.write_text(s.replace(tag, f'{tag}\n        <application name="Turnip Lab Global" application_name_match=".*">\n{opts}        </application>', 1))
+
+          print("[OK] Validasi & patch lab A660 sukses.")
           PY
 
       - name: Install dependencies & Compile
         if: ${{ !inputs.inspect_only }}
         working-directory: mesa-src
         run: |
-          sudo apt-get update && sudo apt-get install -y meson patchelf python3-pip flex bison python3-mako python-is-python3 glslang-tools zip
+          sudo apt-get update && sudo apt-get install -y meson python3-pip flex bison python3-mako python-is-python3 glslang-tools zip
           pip3 install -U meson --user && export PATH="$HOME/.local/bin:$PATH"
 
           TC="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
@@ -154,39 +178,19 @@ jobs:
             -Dbuild-tests=false -Db_lto=true -Db_lto_mode=${{ inputs.lto_mode }} -Db_ndebug=true -Dallow-broken-lto=true -Dstrip=true
           ninja -C build-android
 
-      - name: Package
+      - name: Package AdrenoTools
         if: ${{ !inputs.inspect_only }}
         working-directory: mesa-src
         env:
           REF: ${{ steps.meta.outputs.ref }}
           SUF: ${{ steps.meta.outputs.suffix }}
-          FMT: ${{ inputs.package_format }}
         run: |
           mkdir -p "$GITHUB_WORKSPACE/out"
-          SO="build-android/src/freedreno/vulkan/libvulkan_freedreno.so"
-
-          if [[ "$FMT" != "kernelsu" ]]; then
-            cp "$SO" libvulkan_freedreno.so
-            cat > meta.json <<EOF
+          cp build-android/src/freedreno/vulkan/libvulkan_freedreno.so libvulkan_freedreno.so
+          cat > meta.json <<EOF
           {"schemaVersion":1,"name":"[$SUF] Turnip $REF","description":"Mesa $REF ($SUF)","author":"Studiml","packageVersion":${{ github.run_number }},"vendor":"Mesa","driverVersion":"$REF-$SUF","minApi":26,"libraryName":"libvulkan_freedreno.so"}
           EOF
-            zip -9 "$GITHUB_WORKSPACE/out/Turnip_${REF}_${SUF}.zip" libvulkan_freedreno.so meta.json
-          fi
-
-          if [[ "$FMT" != "adrenotools" ]]; then
-            mkdir -p ksu/system/vendor/lib64/hw
-            cp "$SO" ksu/system/vendor/lib64/hw/vulkan.adreno.so
-            patchelf --set-soname vulkan.adreno.so ksu/system/vendor/lib64/hw/vulkan.adreno.so
-            printf "id=turnip_a660_lab\nname=Turnip A660 (%s-%s)\nversion=%s-%s\nversionCode=%s\nauthor=Studiml\ndescription=Custom Mesa Turnip A660 (%s)\n" \
-              "$REF" "$SUF" "$REF" "$SUF" "${{ github.run_number }}" "$SUF" > ksu/module.prop
-            cat > ksu/customize.sh <<EOF
-          ui_print "- Installing Turnip A660 ($REF-$SUF)"
-          set_perm_recursive \$MODPATH 0 0 0755 0644
-          set_perm \$MODPATH/system/vendor/lib64/hw/vulkan.adreno.so 0 0 0644 u:object_r:same_process_hal_file:s0
-          rm -rf /data/user_de/*/*/code_cache/*shader* 2>/dev/null || true
-          EOF
-            (cd ksu && zip -r9 "$GITHUB_WORKSPACE/out/Turnip_${REF}_${SUF}_KernelSU.zip" .)
-          fi
+          zip -9 "$GITHUB_WORKSPACE/out/Turnip_${REF}_${SUF}.zip" libvulkan_freedreno.so meta.json
 
       - name: Release
         if: ${{ !inputs.inspect_only }}
@@ -198,7 +202,7 @@ jobs:
           prerelease: true
           body: |
             Mesa `${{ steps.meta.outputs.ref }}` | Varian `${{ steps.meta.outputs.suffix }}`
-            Format: `${{ inputs.package_format }}` | LTO: `${{ inputs.lto_mode }}` | Autotune: `${{ inputs.autotune_algo }}` | GCM: `${{ inputs.gcm_mode }}`
+            LTO: `${{ inputs.lto_mode }}` | Autotune: `${{ inputs.autotune_algo }}` | GCM: `${{ inputs.gcm_mode }}`
             `TU_DEBUG`: `${{ inputs.tu_debug || 'default' }}` | `IR3`: `${{ inputs.ir3_debug || 'default' }}` | `driconf`: `${{ inputs.driconf_opts || 'default' }}`
           files: out/*.zip
           fail_on_unmatched_files: true
