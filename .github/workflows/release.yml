@@ -8,7 +8,7 @@ on:
       lto_mode:      { description: "Mode LTO (default = Full LTO, thin = cepat)", type: choice, default: default, options: [default, thin] }
       autotune_algo: { description: "Algoritma Autotune GMEM/SYSMEM", type: choice, default: profiled_imm, options: [profiled_imm, profiled, bandwidth, prefer_sysmem, prefer_gmem] }
       gcm_mode:      { description: "IR3 GCM (0=off, 1=hemat register, 2=agresif)", type: choice, default: "1", options: ["0", "1", "2"] }
-      tu_debug:      { description: "Default TU_DEBUG (pisah koma; contoh: forcecb,hiprio atau sysmem,hiprio)", type: string, default: "forcecb,hiprio" }
+      tu_debug:      { description: "Default TU_DEBUG (pisah koma; contoh: forcecb,hiprio)", type: string, default: "forcecb,hiprio" }
       ir3_debug:     { description: "Default IR3_SHADER_DEBUG (kosong = wave 128 default)", type: string, default: "" }
       driconf_opts:  { description: "Opsi driconf global (nama=nilai, pisah koma)", type: string, default: "tu_independent_icache_miss=true" }
       custom_suffix: { description: "Label varian custom (kosong = otomatis)", type: string, default: "" }
@@ -35,6 +35,7 @@ jobs:
           IN_IR3: ${{ inputs.ir3_debug }}
           IN_DRI: ${{ inputs.driconf_opts }}
         run: |
+          set -eo pipefail
           python3 - <<'PY'
           import os, re
           c = lambda s: re.sub(r'[^a-zA-Z0-9._-]+', '-', s.strip()).strip('-')
@@ -82,17 +83,15 @@ jobs:
           p_nir = pathlib.Path("src/freedreno/ir3/ir3_nir.c")
           p_ir3 = pathlib.Path("src/freedreno/ir3/ir3_compiler.c")
 
-          # Mode dump: tampilkan konstanta autotune, driconf & flag valid sebelum patch
           if os.getenv("INSPECT") == "true":
               tu_flags  = sorted(set(re.findall(r'\{\s*"([^"]+)"\s*,\s*TU_DEBUG_', p_tu.read_text())))
               ir3_flags = sorted(set(re.findall(r'\{\s*"([^"]+)"\s*,\s*IR3_DBG_', p_ir3.read_text())))
               at_head   = "\n".join(p_at.read_text().splitlines()[:120])
-              dri_text  = p_dri.read_text()
               report = (
                   f"### TU_DEBUG Flags ({len(tu_flags)})\n`{', '.join(tu_flags)}`\n\n"
                   f"### IR3_SHADER_DEBUG Flags ({len(ir3_flags)})\n`{', '.join(ir3_flags)}`\n\n"
                   f"### tu_autotune.cc (Baris 1-120)\n```cpp\n{at_head}\n```\n\n"
-                  f"### 00-turnip-defaults.conf\n```xml\n{dri_text}\n```\n"
+                  f"### 00-turnip-defaults.conf\n```xml\n{p_dri.read_text()}\n```\n"
               )
               print(report)
               if (sf := os.getenv("GITHUB_STEP_SUMMARY")):
@@ -135,7 +134,7 @@ jobs:
               s = p_dri.read_text()
               opts = "".join(f'            <option name="{k.strip()}" value="{v.strip()}" />\n' for k, v in (i.split("=", 1) for i in dri))
               tag = '<device driver="turnip">'
-              assert tag in s, "Tag <device driver=\"turnip\"> tidak ditemukan"
+              assert tag in s, 'Tag <device driver="turnip"> tidak ditemukan'
               p_dri.write_text(s.replace(tag, f'{tag}\n        <application name="Turnip Lab Global" application_name_match=".*">\n{opts}        </application>', 1))
 
           print("[OK] Validasi & patch lab A660 sukses.")
@@ -145,8 +144,8 @@ jobs:
         if: ${{ !inputs.inspect_only }}
         working-directory: mesa-src
         run: |
-          sudo apt-get update && sudo apt-get install -y meson python3-pip flex bison python3-mako python-is-python3 glslang-tools zip
-          pip3 install -U meson --user && export PATH="$HOME/.local/bin:$PATH"
+          sudo apt-get update && sudo apt-get install -y meson python3-pip python3-yaml flex bison python3-mako python-is-python3 glslang-tools zip
+          pip3 install --break-system-packages -U meson --user && export PATH="$HOME/.local/bin:$PATH"
 
           TC="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
           CF="'-march=armv8.2-a+lse+dotprod+fp16','-mtune=cortex-a78','-fno-semantic-interposition','-ffunction-sections','-fdata-sections'"
@@ -197,8 +196,8 @@ jobs:
         uses: softprops/action-gh-release@v3
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
-          tag_name: ${{ steps.meta.outputs.ref }}-${{ steps.meta.outputs.suffix }}
-          name: Turnip ${{ steps.meta.outputs.ref }} ${{ steps.meta.outputs.suffix }}
+          tag_name: ${{ steps.meta.outputs.ref }}-${{ steps.meta.outputs.suffix }}-r${{ github.run_number }}
+          name: Turnip ${{ steps.meta.outputs.ref }} ${{ steps.meta.outputs.suffix }} (#${{ github.run_number }})
           prerelease: true
           body: |
             Mesa `${{ steps.meta.outputs.ref }}` | Varian `${{ steps.meta.outputs.suffix }}`
