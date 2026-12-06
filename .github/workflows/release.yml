@@ -3,7 +3,7 @@ name: Turnip A660 Driver
 on:
   workflow_dispatch:
     inputs:
-      mesa_ref:      { description: "Branch/versi Mesa", type: string, default: "main" }
+      mesa_ref:      { description: "Branch/commit/versi Mesa (pakai 'main' untuk 27.0.0-devel)", type: string, default: "main" }
       autotune_algo: { description: "Autotune GMEM/SYSMEM", type: choice, default: profiled_imm, options: [profiled_imm, profiled, bandwidth, prefer_sysmem, prefer_gmem] }
       gcm_mode:      { description: "IR3 GCM (0=off, 1=hemat register, 2=agresif)", type: choice, default: "1", options: ["0", "1", "2"] }
       tu_debug:      { description: "Default TU_DEBUG", type: string, default: "forcecb,hiprio" }
@@ -27,15 +27,19 @@ jobs:
         run: |
           set -eo pipefail
           mkdir -p mesa-src
-          if [[ "$REF" =~ ^[0-9]+\.[0-9]+ ]]; then
-            wget -qO- "https://archive.mesa3d.org/mesa-${REF}.tar.xz" | tar -xJ --strip-components=1 -C mesa-src
+
+          if [[ "$REF" =~ ^[0-9]+\.[0-9]+ ]] && curl -fsI "https://archive.mesa3d.org/mesa-${REF}.tar.xz" >/dev/null 2>&1; then
+            curl -fsSL "https://archive.mesa3d.org/mesa-${REF}.tar.xz" | tar -xJ --strip-components=1 -C mesa-src
+          elif curl -fsSL "https://gitlab.freedesktop.org/mesa/mesa/-/archive/${REF}/mesa-${REF}.tar.gz" -o mesa.tar.gz; then
+            tar -xzf mesa.tar.gz --strip-components=1 -C mesa-src && rm -f mesa.tar.gz
           else
-            wget -qO- "https://gitlab.freedesktop.org/mesa/mesa/-/archive/${REF}/mesa-${REF}.tar.gz" | tar -xz --strip-components=1 -C mesa-src
+            echo "Error: Versi/branch '${REF}' tidak ditemukan di archive.mesa3d.org maupun GitLab Mesa. Gunakan 'main' untuk 27.0.0-devel." >&2
+            exit 1
           fi
 
           BASE="https://raw.githubusercontent.com/Studiml/mesa-turnip-android-driver/master"
           for f in mesa-implement-android_stub.patch mesa-android-include-all-vulkan-extension.patch; do
-            wget -q "$BASE/$f" && (cd mesa-src && patch --dry-run -p1 -i "../$f" >/dev/null 2>&1 && patch -p1 -i "../$f" || true)
+            curl -fsSL "$BASE/$f" -o "$f" && (cd mesa-src && patch --dry-run -p1 -i "../$f" >/dev/null 2>&1 && patch -p1 -i "../$f" || true)
           done
 
           python3 - <<'PY'
