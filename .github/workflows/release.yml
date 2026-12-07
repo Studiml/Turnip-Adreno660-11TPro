@@ -22,7 +22,7 @@ on:
         type: boolean
         default: false
       inspect_only:
-        description: "Hanya build & inspect (tanpa ZIP dan release)"
+        description: "Build & inspect saja (tanpa ZIP dan release)"
         type: boolean
         default: false
 
@@ -138,8 +138,44 @@ jobs:
             -Dallow-broken-lto=true -Dstrip=true
           ninja -C build-android
 
-          # Inspect: pustaka privat Android seharusnya tidak muncul di NEEDED
-          "$TC/llvm-readelf" -d build-android/src/freedreno/vulkan/libvulkan_freedreno.so | grep -E 'NEEDED|SONAME' || true
+      - name: Inspect hasil build
+        working-directory: mesa-src
+        run: |
+          TC="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          SO=build-android/src/freedreno/vulkan/libvulkan_freedreno.so
+          OK=true
+
+          [ -f "$SO" ] || { echo "GAGAL: $SO tidak ada"; exit 1; }
+
+          echo "--- ukuran ---"
+          ls -l "$SO"
+
+          echo "--- arsitektur ---"
+          ARCH=$("$TC/llvm-readelf" -h "$SO" | grep -E 'Machine' || true)
+          echo "$ARCH"
+          echo "$ARCH" | grep -q "AArch64" || OK=false
+
+          echo "--- NEEDED / SONAME ---"
+          "$TC/llvm-readelf" -d "$SO" | grep -E 'NEEDED|SONAME' || true
+
+          echo "--- simbol Vulkan (hanya peringatan) ---"
+          "$TC/llvm-nm" -D "$SO" | grep -E ' T (vk_icdGetInstanceProcAddr|vkGetInstanceProcAddr)$' \
+            || echo "PERINGATAN: simbol ICD tidak ditemukan (belum tentu masalah)"
+
+          {
+            echo "### Hasil build: Mesa $TAG_REF"
+            if [ "$OK" = true ]; then
+              echo "BERHASIL: library AArch64 valid."
+            else
+              echo "PERIKSA: arsitektur bukan AArch64, lihat log langkah ini."
+            fi
+            echo '```'
+            ls -l "$SO"
+            "$TC/llvm-readelf" -d "$SO" | grep -E 'NEEDED|SONAME' || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          [ "$OK" = true ] && echo "HASIL: BERHASIL" || { echo "HASIL: PERIKSA"; exit 1; }
 
       - name: Kemas AdrenoTools ZIP
         if: ${{ !inputs.inspect_only }}
