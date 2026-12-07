@@ -17,6 +17,10 @@ on:
         type: choice
         default: "0"
         options: ["0", "1", "2"]
+      inspect_only:
+        description: "Hanya build & inspect (tanpa ZIP dan release)"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -125,6 +129,7 @@ jobs:
           "$TC/llvm-readelf" -d build-android/src/freedreno/vulkan/libvulkan_freedreno.so | grep -E 'NEEDED|SONAME' || true
 
       - name: Kemas AdrenoTools ZIP
+        if: ${{ !inputs.inspect_only }}
         working-directory: mesa-src
         run: |
           set -eo pipefail
@@ -149,6 +154,7 @@ jobs:
           zip -9 "$GITHUB_WORKSPACE/out/Turnip_${REF}_${NAME}_r${RUN_NUMBER}.zip" libvulkan_freedreno.so meta.json
 
       - name: Release
+        if: ${{ !inputs.inspect_only }}
         uses: softprops/action-gh-release@v3
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
