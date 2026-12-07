@@ -4,19 +4,23 @@ on:
   workflow_dispatch:
     inputs:
       mesa_ref:
-        description: "Versi Mesa stabil (contoh 26.3.2)"
+        description: "main = Mesa 27.0.0-devel (terbaru), atau versi stabil seperti 26.3.1"
         type: string
-        default: "26.3.2"
+        default: "main"
       autotune_algo:
         description: "Autotune GMEM/SYSMEM (bandwidth = bawaan Mesa)"
         type: choice
         default: bandwidth
         options: [bandwidth, profiled_imm, profiled, prefer_sysmem, prefer_gmem]
       gcm_mode:
-        description: "IR3 GCM (0=bawaan, 1=hemat register, 2=agresif)"
+        description: "IR3 GCM (0=mati/bawaan, 1=GCM dengan value numbering, 2=GCM tanpa value numbering)"
         type: choice
         default: "0"
         options: ["0", "1", "2"]
+      all_extensions:
+        description: "Patch: aktifkan semua ekstensi Vulkan"
+        type: boolean
+        default: false
       inspect_only:
         description: "Hanya build & inspect (tanpa ZIP dan release)"
         type: boolean
@@ -29,6 +33,7 @@ env:
   REF: ${{ inputs.mesa_ref }}
   ALGO: ${{ inputs.autotune_algo }}
   GCM: ${{ inputs.gcm_mode }}
+  ALL_EXT: ${{ inputs.all_extensions }}
   RUN_NUMBER: ${{ github.run_number }}
   PATCH_BASE: https://raw.githubusercontent.com/Studiml/mesa-turnip-android-driver/master
 
@@ -53,7 +58,14 @@ jobs:
             exit 1
           fi
 
-          for f in mesa-implement-android_stub.patch mesa-android-include-all-vulkan-extension.patch; do
+          # Label rilis dari versi di source (contoh 27.0.0-devel-20261207)
+          echo "TAG_REF=$(tr -d '\n' < mesa-src/VERSION)-$(date -u +%Y%m%d)" >> "$GITHUB_ENV"
+
+          PATCHES="mesa-implement-android_stub.patch"
+          if [ "$ALL_EXT" = "true" ]; then
+            PATCHES="$PATCHES mesa-android-include-all-vulkan-extension.patch"
+          fi
+          for f in $PATCHES; do
             curl -fsSL "$PATCH_BASE/$f" -o "$f"
             (cd mesa-src && patch -p1 -i "../$f") || { echo "Error: patch $f gagal di Mesa ${REF}." >&2; exit 1; }
           done
@@ -84,6 +96,7 @@ jobs:
         working-directory: mesa-src
         run: |
           set -eo pipefail
+          sed -i -e '/^  -g$/d' "$ANDROID_NDK_LATEST_HOME/build/cmake/android-legacy.toolchain.cmake" || true
           sudo apt-get update
           sudo apt-get install -y meson python3-pip python3-yaml flex bison python3-mako python-is-python3 glslang-tools zip
           pip3 install --break-system-packages -U meson --user
@@ -134,32 +147,33 @@ jobs:
         run: |
           set -eo pipefail
           NAME="a660-${ALGO}-gcm${GCM}"
+          if [ "$ALL_EXT" = "true" ]; then NAME="${NAME}-allext"; fi
           mkdir -p "$GITHUB_WORKSPACE/out"
           cp build-android/src/freedreno/vulkan/libvulkan_freedreno.so .
 
           cat > meta.json <<EOF
           {
             "schemaVersion": 1,
-            "name": "Turnip $REF ($NAME)",
-            "description": "Mesa $REF | $NAME",
+            "name": "Turnip $TAG_REF ($NAME)",
+            "description": "Mesa $TAG_REF | $NAME",
             "author": "Studiml",
             "packageVersion": $RUN_NUMBER,
             "vendor": "Mesa",
-            "driverVersion": "$REF-$NAME",
+            "driverVersion": "$TAG_REF-$NAME",
             "minApi": 26,
             "libraryName": "libvulkan_freedreno.so"
           }
           EOF
 
-          zip -9 "$GITHUB_WORKSPACE/out/Turnip_${REF}_${NAME}_r${RUN_NUMBER}.zip" libvulkan_freedreno.so meta.json
+          zip -9 "$GITHUB_WORKSPACE/out/Turnip_${TAG_REF}_${NAME}_r${RUN_NUMBER}.zip" libvulkan_freedreno.so meta.json
 
       - name: Release
         if: ${{ !inputs.inspect_only }}
         uses: softprops/action-gh-release@v3
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
-          tag_name: ${{ env.REF }}-a660-${{ env.ALGO }}-r${{ env.RUN_NUMBER }}
-          name: Turnip ${{ env.REF }} A660 (${{ env.ALGO }}, GCM ${{ env.GCM }})
+          tag_name: ${{ env.TAG_REF }}-a660-${{ env.ALGO }}-r${{ env.RUN_NUMBER }}
+          name: Turnip ${{ env.TAG_REF }} A660 (${{ env.ALGO }}, GCM ${{ env.GCM }})
           prerelease: true
           files: out/*.zip
           fail_on_unmatched_files: true
