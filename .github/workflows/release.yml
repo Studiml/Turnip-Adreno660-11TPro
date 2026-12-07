@@ -3,89 +3,92 @@ name: Turnip A660 Driver
 on:
   workflow_dispatch:
     inputs:
-      mesa_ref:      { description: "Branch/commit/versi Mesa (pakai 'main' untuk 27.0.0-devel)", type: string, default: "main" }
-      autotune_algo: { description: "Autotune GMEM/SYSMEM", type: choice, default: profiled_imm, options: [profiled_imm, profiled, bandwidth, prefer_sysmem, prefer_gmem] }
-      gcm_mode:      { description: "IR3 GCM (0=off, 1=hemat register, 2=agresif)", type: choice, default: "1", options: ["0", "1", "2"] }
-      tu_debug:      { description: "Default TU_DEBUG", type: string, default: "forcecb,hiprio" }
-      driconf_opts:  { description: "Opsi driconf global", type: string, default: "tu_independent_icache_miss=true" }
+      mesa_ref:
+        description: "Versi Mesa stabil (contoh 26.3.2)"
+        type: string
+        default: "26.3.2"
+      autotune_algo:
+        description: "Autotune GMEM/SYSMEM (bandwidth = bawaan Mesa)"
+        type: choice
+        default: bandwidth
+        options: [bandwidth, profiled_imm, profiled, prefer_sysmem, prefer_gmem]
+      gcm_mode:
+        description: "IR3 GCM (0=bawaan, 1=hemat register, 2=agresif)"
+        type: choice
+        default: "0"
+        options: ["0", "1", "2"]
 
 permissions:
   contents: write
+
+env:
+  REF: ${{ inputs.mesa_ref }}
+  ALGO: ${{ inputs.autotune_algo }}
+  GCM: ${{ inputs.gcm_mode }}
+  RUN_NUMBER: ${{ github.run_number }}
+  PATCH_BASE: https://raw.githubusercontent.com/Studiml/mesa-turnip-android-driver/master
 
 jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
-      - name: Unduh source Mesa & terapkan patch A660
-        env:
-          REF: ${{ inputs.mesa_ref }}
-          ALGO: ${{ inputs.autotune_algo }}
-          GCM: ${{ inputs.gcm_mode }}
-          TU_DBG: ${{ inputs.tu_debug }}
-          DRI: ${{ inputs.driconf_opts }}
+      - name: Unduh Mesa & terapkan patch
         run: |
           set -eo pipefail
           mkdir -p mesa-src
 
-          if [[ "$REF" =~ ^[0-9]+\.[0-9]+ ]] && curl -fsI "https://archive.mesa3d.org/mesa-${REF}.tar.xz" >/dev/null 2>&1; then
-            curl -fsSL "https://archive.mesa3d.org/mesa-${REF}.tar.xz" | tar -xJ --strip-components=1 -C mesa-src
-          elif curl -fsSL "https://gitlab.freedesktop.org/mesa/mesa/-/archive/${REF}/mesa-${REF}.tar.gz" -o mesa.tar.gz; then
-            tar -xzf mesa.tar.gz --strip-components=1 -C mesa-src && rm -f mesa.tar.gz
+          ARCHIVE="https://archive.mesa3d.org/mesa-${REF}.tar.xz"
+          GITLAB="https://gitlab.freedesktop.org/mesa/mesa/-/archive/${REF}/mesa-${REF}.tar.gz"
+          if curl -fsI "$ARCHIVE" >/dev/null 2>&1; then
+            curl -fsSL "$ARCHIVE" | tar -xJ --strip-components=1 -C mesa-src
+          elif curl -fsSL "$GITLAB" | tar -xz --strip-components=1 -C mesa-src; then
+            :
           else
-            echo "Error: Versi/branch '${REF}' tidak ditemukan di archive.mesa3d.org maupun GitLab Mesa. Gunakan 'main' untuk 27.0.0-devel." >&2
+            echo "Error: Mesa '${REF}' tidak ditemukan." >&2
             exit 1
           fi
 
-          BASE="https://raw.githubusercontent.com/Studiml/mesa-turnip-android-driver/master"
           for f in mesa-implement-android_stub.patch mesa-android-include-all-vulkan-extension.patch; do
-            curl -fsSL "$BASE/$f" -o "$f" && (cd mesa-src && patch --dry-run -p1 -i "../$f" >/dev/null 2>&1 && patch -p1 -i "../$f" || true)
+            curl -fsSL "$PATCH_BASE/$f" -o "$f"
+            (cd mesa-src && patch -p1 -i "../$f") || { echo "Error: patch $f gagal di Mesa ${REF}." >&2; exit 1; }
           done
 
+      - name: Terapkan default A660
+        run: |
           python3 - <<'PY'
           import os, pathlib, re
+
           root = pathlib.Path("mesa-src/src/freedreno")
+          algo, gcm = os.environ["ALGO"].lower(), os.environ["GCM"]
 
-          # 1. Autotune default
-          p = root / "vulkan/tu_autotune.cc"
-          s, n = re.subn(r'\bDEFAULT\s*=\s*[A-Z0-9_]+', f'DEFAULT = {os.environ["ALGO"].upper()}', p.read_text(), 1)
-          assert n == 1, "Enum DEFAULT autotune tidak ditemukan"
-          p.write_text(s)
+          if algo != "bandwidth":
+              p = root / "vulkan/tu_autotune.cc"
+              s, n = re.subn(r"\bDEFAULT\s*=\s*[A-Z0-9_]+", f"DEFAULT = {algo.upper()}", p.read_text(), count=1)
+              assert n == 1, "Enum DEFAULT autotune tidak ditemukan"
+              p.write_text(s)
 
-          # 2. IR3 GCM
-          if (gcm := os.environ["GCM"].strip()) in ("1", "2"):
+          if gcm != "0":
               p = root / "ir3/ir3_nir.c"
+              old = 'debug_get_num_option("GCM", 0)'
               s = p.read_text()
-              assert 'debug_get_num_option("GCM", 0)' in s, "Opsi GCM tidak ditemukan"
-              p.write_text(s.replace('debug_get_num_option("GCM", 0)', f'debug_get_num_option("GCM", {gcm})', 1))
-
-          # 3. Default TU_DEBUG
-          if (tu := ",".join(x.strip() for x in os.environ["TU_DBG"].split(",") if x.strip())):
-              p = root / "vulkan/tu_util.cc"
-              s = p.read_text()
-              tok = 'os_get_option("TU_DEBUG")'
-              assert tok in s, "TU_DEBUG tidak ditemukan"
-              p.write_text(s.replace(tok, f'({tok} ? {tok} : "{tu}")', 1))
-
-          # 4. Global driconf
-          if (dri := [x.strip() for x in os.environ["DRI"].split(",") if "=" in x]):
-              p = root / "vulkan/00-turnip-defaults.conf"
-              s = p.read_text()
-              opts = "".join(f'            <option name="{k.strip()}" value="{v.strip()}" />\n' for k, v in (i.split("=", 1) for i in dri))
-              tag = '<device driver="turnip">'
-              assert tag in s, "Tag turnip driconf tidak ditemukan"
-              p.write_text(s.replace(tag, f'{tag}\n        <application name="Turnip A660" application_name_match=".*">\n{opts}        </application>', 1))
+              assert old in s, "Opsi GCM tidak ditemukan"
+              p.write_text(s.replace(old, f'debug_get_num_option("GCM", {gcm})', 1))
           PY
 
-      - name: Compile libvulkan_freedreno.so (A660 Full LTO)
+      - name: Compile libvulkan_freedreno.so
         working-directory: mesa-src
         run: |
-          sudo apt-get update && sudo apt-get install -y meson python3-pip python3-yaml flex bison python3-mako python-is-python3 glslang-tools zip
-          pip3 install --break-system-packages -U meson --user && export PATH="$HOME/.local/bin:$PATH"
+          set -eo pipefail
+          sudo apt-get update
+          sudo apt-get install -y meson python3-pip python3-yaml flex bison python3-mako python-is-python3 glslang-tools zip
+          pip3 install --break-system-packages -U meson --user
+          export PATH="$HOME/.local/bin:$PATH"
 
           TC="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
-          CF="'-march=armv8.2-a+lse+dotprod+fp16','-mtune=cortex-a78','-fno-semantic-interposition','-ffunction-sections','-fdata-sections'"
+          CF="'-fno-semantic-interposition','-ffunction-sections','-fdata-sections'"
           LF="'-Wl,--gc-sections','-Wl,--icf=safe','-Wl,-O2','-Wl,--as-needed'"
+
           cat > android-aarch64 <<EOF
           [binaries]
           ar = '$TC/llvm-ar'
@@ -95,11 +98,13 @@ jobs:
           cpp_ld = 'lld'
           strip = ['$TC/llvm-strip','-s']
           pkg-config = ['env','PKG_CONFIG_LIBDIR=$ANDROID_NDK_LATEST_HOME/pkg-config','/usr/bin/pkg-config']
+
           [built-in options]
           c_args = [$CF]
           cpp_args = [$CF]
           c_link_args = [$LF]
           cpp_link_args = [$LF]
+
           [host_machine]
           system = 'android'
           cpu_family = 'aarch64'
@@ -107,33 +112,45 @@ jobs:
           endian = 'little'
           EOF
 
-          meson setup build-android --cross-file ./android-aarch64 -Dbuildtype=release -Dplatforms=android -Dplatform-sdk-version=26 \
-            -Dandroid-stub=true -Dvideo-codecs= -Dgallium-drivers= -Dglx=disabled -Degl=disabled -Dvulkan-drivers=freedreno \
-            -Dfreedreno-kmds=kgsl -Dllvm=disabled -Dvalgrind=disabled -Dlibunwind=disabled -Dlmsensors=disabled \
-            -Dbuild-tests=false -Db_lto=true -Db_lto_mode=default -Db_ndebug=true -Dallow-broken-lto=true -Dstrip=true
+          meson setup build-android --cross-file ./android-aarch64 \
+            -Dbuildtype=release -Dplatforms=android -Dplatform-sdk-version=26 -Dandroid-stub=true \
+            -Dvideo-codecs= -Dgallium-drivers= -Dglx=disabled -Degl=disabled \
+            -Dvulkan-drivers=freedreno -Dfreedreno-kmds=kgsl \
+            -Dllvm=disabled -Dvalgrind=disabled -Dlibunwind=disabled -Dlmsensors=disabled \
+            -Dbuild-tests=false -Db_lto=true -Db_lto_mode=default -Db_ndebug=true \
+            -Dallow-broken-lto=true -Dstrip=true
           ninja -C build-android
 
       - name: Kemas AdrenoTools ZIP
         working-directory: mesa-src
-        env:
-          REF: ${{ inputs.mesa_ref }}
-          ALGO: ${{ inputs.autotune_algo }}
-          GCM: ${{ inputs.gcm_mode }}
         run: |
-          mkdir -p "$GITHUB_WORKSPACE/out"
+          set -eo pipefail
           NAME="a660-${ALGO}-gcm${GCM}"
+          mkdir -p "$GITHUB_WORKSPACE/out"
           cp build-android/src/freedreno/vulkan/libvulkan_freedreno.so .
+
           cat > meta.json <<EOF
-          {"schemaVersion":1,"name":"Turnip $REF ($NAME)","description":"Mesa $REF | $NAME","author":"Studiml","packageVersion":${{ github.run_number }},"vendor":"Mesa","driverVersion":"$REF-$NAME","minApi":26,"libraryName":"libvulkan_freedreno.so"}
+          {
+            "schemaVersion": 1,
+            "name": "Turnip $REF ($NAME)",
+            "description": "Mesa $REF | $NAME",
+            "author": "Studiml",
+            "packageVersion": $RUN_NUMBER,
+            "vendor": "Mesa",
+            "driverVersion": "$REF-$NAME",
+            "minApi": 26,
+            "libraryName": "libvulkan_freedreno.so"
+          }
           EOF
-          zip -9 "$GITHUB_WORKSPACE/out/Turnip_${REF}_${NAME}_r${{ github.run_number }}.zip" libvulkan_freedreno.so meta.json
+
+          zip -9 "$GITHUB_WORKSPACE/out/Turnip_${REF}_${NAME}_r${RUN_NUMBER}.zip" libvulkan_freedreno.so meta.json
 
       - name: Release
         uses: softprops/action-gh-release@v3
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
-          tag_name: ${{ inputs.mesa_ref }}-a660-${{ inputs.autotune_algo }}-r${{ github.run_number }}
-          name: Turnip ${{ inputs.mesa_ref }} A660 (${{ inputs.autotune_algo }}, GCM ${{ inputs.gcm_mode }})
+          tag_name: ${{ env.REF }}-a660-${{ env.ALGO }}-r${{ env.RUN_NUMBER }}
+          name: Turnip ${{ env.REF }} A660 (${{ env.ALGO }}, GCM ${{ env.GCM }})
           prerelease: true
           files: out/*.zip
           fail_on_unmatched_files: true
