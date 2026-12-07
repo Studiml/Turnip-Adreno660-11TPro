@@ -121,6 +121,9 @@ jobs:
             -Dallow-broken-lto=true -Dstrip=true
           ninja -C build-android
 
+          # Inspect: pustaka privat Android seharusnya tidak muncul di NEEDED
+          "$TC/llvm-readelf" -d build-android/src/freedreno/vulkan/libvulkan_freedreno.so | grep -E 'NEEDED|SONAME' || true
+
       - name: Kemas AdrenoTools ZIP
         working-directory: mesa-src
         run: |
