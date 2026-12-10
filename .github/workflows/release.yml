@@ -1,126 +1,133 @@
-name: Turnip A660 Driver
+name: Build Turnip A660 (Rust + NoUBWC/HiPrio)
 
 on:
   workflow_dispatch:
-    inputs:
-      mesa_ref:
-        description: "main = Mesa 27.0.0-devel (terbaru), atau versi stabil seperti 26.3.1"
-        type: string
-        default: "main"
-      autotune_algo:
-        description: "Autotune GMEM/SYSMEM (bandwidth = bawaan Mesa)"
-        type: choice
-        default: bandwidth
-        options: [bandwidth, profiled_imm, profiled, prefer_sysmem, prefer_gmem]
-      gcm_mode:
-        description: "IR3 GCM (0=mati/bawaan, 1=GCM dengan value numbering, 2=GCM tanpa value numbering)"
-        type: choice
-        default: "0"
-        options: ["0", "1", "2"]
-      all_extensions:
-        description: "Patch: aktifkan semua ekstensi Vulkan"
-        type: boolean
-        default: false
-      inspect_only:
-        description: "Build & inspect saja (tanpa ZIP dan release)"
-        type: boolean
-        default: false
-
-permissions:
-  contents: write
-
-env:
-  REF: ${{ inputs.mesa_ref }}
-  ALGO: ${{ inputs.autotune_algo }}
-  GCM: ${{ inputs.gcm_mode }}
-  ALL_EXT: ${{ inputs.all_extensions }}
-  RUN_NUMBER: ${{ github.run_number }}
-  PATCH_BASE: https://raw.githubusercontent.com/Studiml/mesa-turnip-android-driver/master
 
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    env:
+      ANDROID_API: 31
+
     steps:
-      - name: Unduh Mesa & terapkan patch
+      - name: Install dependencies & latest Meson
         run: |
-          set -eo pipefail
-          mkdir -p mesa-src
-
-          ARCHIVE="https://archive.mesa3d.org/mesa-${REF}.tar.xz"
-          GITLAB="https://gitlab.freedesktop.org/mesa/mesa/-/archive/${REF}/mesa-${REF}.tar.gz"
-          if curl -fsI "$ARCHIVE" >/dev/null 2>&1; then
-            curl -fsSL "$ARCHIVE" | tar -xJ --strip-components=1 -C mesa-src
-          elif curl -fsSL "$GITLAB" | tar -xz --strip-components=1 -C mesa-src; then
-            :
-          else
-            echo "Error: Mesa '${REF}' tidak ditemukan." >&2
-            exit 1
-          fi
-
-          # Label rilis dari versi di source (contoh 27.0.0-devel-20261207)
-          echo "TAG_REF=$(tr -d '\n' < mesa-src/VERSION)-$(date -u +%Y%m%d)" >> "$GITHUB_ENV"
-
-          PATCHES="mesa-implement-android_stub.patch"
-          if [ "$ALL_EXT" = "true" ]; then
-            PATCHES="$PATCHES mesa-android-include-all-vulkan-extension.patch"
-          fi
-          for f in $PATCHES; do
-            curl -fsSL "$PATCH_BASE/$f" -o "$f"
-            (cd mesa-src && patch -p1 -i "../$f") || { echo "Error: patch $f gagal di Mesa ${REF}." >&2; exit 1; }
-          done
-
-      - name: Terapkan default A660
-        run: |
-          python3 - <<'PY'
-          import os, pathlib, re
-
-          root = pathlib.Path("mesa-src/src/freedreno")
-          algo, gcm = os.environ["ALGO"].lower(), os.environ["GCM"]
-
-          if algo != "bandwidth":
-              p = root / "vulkan/tu_autotune.cc"
-              s, n = re.subn(r"\bDEFAULT\s*=\s*[A-Z0-9_]+", f"DEFAULT = {algo.upper()}", p.read_text(), count=1)
-              assert n == 1, "Enum DEFAULT autotune tidak ditemukan"
-              p.write_text(s)
-
-          if gcm != "0":
-              p = root / "ir3/ir3_nir.c"
-              old = 'debug_get_num_option("GCM", 0)'
-              s = p.read_text()
-              assert old in s, "Opsi GCM tidak ditemukan"
-              p.write_text(s.replace(old, f'debug_get_num_option("GCM", {gcm})', 1))
-          PY
-
-      - name: Compile libvulkan_freedreno.so
-        working-directory: mesa-src
-        run: |
-          set -eo pipefail
-          sed -i -e '/^  -g$/d' "$ANDROID_NDK_LATEST_HOME/build/cmake/android-legacy.toolchain.cmake" || true
           sudo apt-get update
-          sudo apt-get install -y meson python3-pip python3-yaml flex bison python3-mako python-is-python3 glslang-tools zip
-          pip3 install --break-system-packages -U meson --user
-          export PATH="$HOME/.local/bin:$PATH"
+          sudo apt-get install -y ninja-build pkg-config flex bison \
+            python3-mako python3-yaml python3-pip glslang-tools patchelf zip
+          python3 -m pip install --break-system-packages --upgrade meson
 
-          TC="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
-          CF="'-fno-semantic-interposition','-ffunction-sections','-fdata-sections'"
-          LF="'-Wl,--gc-sections','-Wl,--icf=safe','-Wl,-O2','-Wl,--as-needed'"
+      - name: Setup Rust target Android ARM64
+        run: |
+          rustup target add aarch64-linux-android
+          rustc --version
+          meson --version
 
-          cat > android-aarch64 <<EOF
+      - name: Clone Mesa
+        run: |
+          git clone --depth=1 https://gitlab.freedesktop.org/mesa/mesa.git mesa
+
+      - name: Buat modul Rust & patch Turnip otomatis
+        run: |
+          cat <<'EOF' > mesa/src/freedreno/vulkan/tu_rust_tweaks.rs
+          #![no_std]
+
+          use core::panic::PanicInfo;
+
+          #[panic_handler]
+          fn panic(_info: &PanicInfo) -> ! {
+              loop {}
+          }
+
+          #[no_mangle]
+          pub extern "C" fn tu_rust_apply_peanuts_flags(
+              current_flags: u64,
+              noubwc_bit: u64,
+              hiprio_bit: u64,
+          ) -> u64 {
+              current_flags | noubwc_bit | hiprio_bit
+          }
+          EOF
+
+          python3 - <<'PYEOF'
+          import re, sys, pathlib
+
+          # 1. Patch tu_util.cc
+          util_path = pathlib.Path("mesa/src/freedreno/vulkan/tu_util.cc")
+          util_src = util_path.read_text()
+
+          decl = (
+              '#include <stdint.h>\n'
+              'extern "C" uint64_t tu_rust_apply_peanuts_flags('
+              'uint64_t current_flags, uint64_t noubwc_bit, uint64_t hiprio_bit);\n'
+          )
+          if '#include "tu_util.h"' not in util_src:
+              sys.exit("ERROR: anchor #include \"tu_util.h\" tidak ditemukan di tu_util.cc")
+          util_src = util_src.replace('#include "tu_util.h"', '#include "tu_util.h"\n' + decl, 1)
+
+          pattern = re.compile(r'(tu_env\.debug\s*=\s*parse_debug_string\([^;]*tu_debug_options[^;]*\);)', re.S)
+          m = pattern.search(util_src)
+          if not m:
+              sys.exit("ERROR: baris parse_debug_string untuk tu_env.debug tidak ditemukan di tu_util.cc")
+
+          hook = (
+              m.group(1) + '\n'
+              '   tu_env.debug = static_cast<decltype(tu_env.debug)>(\n'
+              '      tu_rust_apply_peanuts_flags(\n'
+              '         static_cast<uint64_t>(tu_env.debug),\n'
+              '         static_cast<uint64_t>(TU_DEBUG_NOUBWC),\n'
+              '         static_cast<uint64_t>(TU_DEBUG_HIPRIO)));\n'
+          )
+          util_src = util_src[:m.start()] + hook + util_src[m.end():]
+          util_path.write_text(util_src)
+
+          # 2. Patch src/freedreno/vulkan/meson.build
+          meson_path = pathlib.Path("mesa/src/freedreno/vulkan/meson.build")
+          meson_src = meson_path.read_text()
+
+          target_anchor = "libvulkan_freedreno = shared_library("
+          if target_anchor not in meson_src:
+              sys.exit("ERROR: target libvulkan_freedreno tidak ditemukan di meson.build")
+
+          rust_block = """add_languages('rust', native : false, required : true)
+
+          libtu_rust_tweaks = static_library(
+            'tu_rust_tweaks',
+            files('tu_rust_tweaks.rs'),
+            rust_abi : 'c',
+            rust_args : ['-C', 'panic=abort', '-C', 'opt-level=2'],
+          )
+
+          """
+          idx = meson_src.index(target_anchor)
+          head = meson_src[:idx] + rust_block
+          tail = meson_src[idx:]
+
+          tail_new, count = re.subn(
+              r'link_with\s*:\s*\[',
+              'link_with : [\n    libtu_rust_tweaks,',
+              tail,
+              count=1,
+          )
+          if count == 0:
+              sys.exit("ERROR: blok link_with pada libvulkan_freedreno tidak ditemukan")
+
+          meson_path.write_text(head + tail_new)
+          print("Patch Rust + Turnip berhasil diterapkan.")
+          PYEOF
+
+      - name: Buat Meson cross-file (NDK Clang + rustc)
+        run: |
+          NDK_BIN="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          cat <<EOF > android-aarch64.txt
           [binaries]
-          ar = '$TC/llvm-ar'
-          c = ['$TC/aarch64-linux-android26-clang']
-          cpp = ['$TC/aarch64-linux-android26-clang++','-fno-exceptions','-fno-unwind-tables','-fno-asynchronous-unwind-tables','-static-libstdc++','-Wno-c++11-narrowing']
+          ar = '$NDK_BIN/llvm-ar'
+          c = '$NDK_BIN/aarch64-linux-android${ANDROID_API}-clang'
+          cpp = ['$NDK_BIN/aarch64-linux-android${ANDROID_API}-clang++', '-fno-exceptions', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables', '--start-no-unused-arguments', '-static-libstdc++', '--end-no-unused-arguments']
           c_ld = 'lld'
           cpp_ld = 'lld'
-          strip = ['$TC/llvm-strip','-s']
-          pkg-config = ['env','PKG_CONFIG_LIBDIR=$ANDROID_NDK_LATEST_HOME/pkg-config','/usr/bin/pkg-config']
-
-          [built-in options]
-          c_args = [$CF]
-          cpp_args = [$CF]
-          c_link_args = [$LF]
-          cpp_link_args = [$LF]
+          strip = '$NDK_BIN/llvm-strip'
+          rust = ['rustc', '--target', 'aarch64-linux-android', '-C', 'linker=$NDK_BIN/aarch64-linux-android${ANDROID_API}-clang']
 
           [host_machine]
           system = 'android'
@@ -129,87 +136,45 @@ jobs:
           endian = 'little'
           EOF
 
-          meson setup build-android --cross-file ./android-aarch64 \
-            -Dbuildtype=release -Dplatforms=android -Dplatform-sdk-version=26 -Dandroid-stub=true \
-            -Dvideo-codecs= -Dgallium-drivers= -Dglx=disabled -Degl=disabled \
-            -Dvulkan-drivers=freedreno -Dfreedreno-kmds=kgsl \
-            -Dllvm=disabled -Dvalgrind=disabled -Dlibunwind=disabled -Dlmsensors=disabled \
-            -Dbuild-tests=false -Db_lto=true -Db_lto_mode=default -Db_ndebug=true \
-            -Dallow-broken-lto=true -Dstrip=true
-          ninja -C build-android
-
-      - name: Inspect hasil build
-        working-directory: mesa-src
+      - name: Configure & Build Turnip
         run: |
-          TC="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
-          SO=build-android/src/freedreno/vulkan/libvulkan_freedreno.so
-          OK=true
+          cd mesa
+          meson setup build-android \
+            --cross-file ../android-aarch64.txt \
+            -Dbuildtype=release \
+            -Dplatforms=android \
+            -Dplatform-sdk-version=${ANDROID_API} \
+            -Dandroid-stub=true \
+            -Dgallium-drivers= \
+            -Dvulkan-drivers=freedreno \
+            -Dfreedreno-kmds=kgsl \
+            -Db_lto=false
+          ninja -C build-android src/freedreno/vulkan/libvulkan_freedreno.so
 
-          [ -f "$SO" ] || { echo "GAGAL: $SO tidak ada"; exit 1; }
-
-          echo "--- ukuran ---"
-          ls -l "$SO"
-
-          echo "--- arsitektur ---"
-          ARCH=$("$TC/llvm-readelf" -h "$SO" | grep -E 'Machine' || true)
-          echo "$ARCH"
-          echo "$ARCH" | grep -q "AArch64" || OK=false
-
-          echo "--- NEEDED / SONAME ---"
-          "$TC/llvm-readelf" -d "$SO" | grep -E 'NEEDED|SONAME' || true
-
-          echo "--- simbol Vulkan (hanya peringatan) ---"
-          "$TC/llvm-nm" -D "$SO" | grep -E ' T (vk_icdGetInstanceProcAddr|vkGetInstanceProcAddr)$' \
-            || echo "PERINGATAN: simbol ICD tidak ditemukan (belum tentu masalah)"
-
-          {
-            echo "### Hasil build: Mesa $TAG_REF"
-            if [ "$OK" = true ]; then
-              echo "BERHASIL: library AArch64 valid."
-            else
-              echo "PERIKSA: arsitektur bukan AArch64, lihat log langkah ini."
-            fi
-            echo '```'
-            ls -l "$SO"
-            "$TC/llvm-readelf" -d "$SO" | grep -E 'NEEDED|SONAME' || true
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-
-          [ "$OK" = true ] && echo "HASIL: BERHASIL" || { echo "HASIL: PERIKSA"; exit 1; }
-
-      - name: Kemas AdrenoTools ZIP
-        if: ${{ !inputs.inspect_only }}
-        working-directory: mesa-src
+      - name: Kemas ke ZIP AdrenoTools
         run: |
-          set -eo pipefail
-          NAME="a660-${ALGO}-gcm${GCM}"
-          if [ "$ALL_EXT" = "true" ]; then NAME="${NAME}-allext"; fi
-          mkdir -p "$GITHUB_WORKSPACE/out"
-          cp build-android/src/freedreno/vulkan/libvulkan_freedreno.so .
+          mkdir -p out
+          cp mesa/build-android/src/freedreno/vulkan/libvulkan_freedreno.so out/vulkan.ad0660.so
+          patchelf --set-soname vulkan.ad0660.so out/vulkan.ad0660.so
 
-          cat > meta.json <<EOF
+          cat <<EOF > out/meta.json
           {
             "schemaVersion": 1,
-            "name": "Turnip $TAG_REF ($NAME)",
-            "description": "Mesa $TAG_REF | $NAME",
-            "author": "Studiml",
-            "packageVersion": $RUN_NUMBER,
+            "name": "Turnip A660 Rust-NoUBWC",
+            "description": "Custom Turnip A660 with no_std Rust hook (noubwc + hiprio baked in)",
+            "author": "Custom Build",
+            "packageVersion": "1",
             "vendor": "Mesa",
-            "driverVersion": "$TAG_REF-$NAME",
-            "minApi": 26,
-            "libraryName": "libvulkan_freedreno.so"
+            "driverVersion": "Mesa Main",
+            "minApi": 30,
+            "libraryName": "vulkan.ad0660.so"
           }
           EOF
 
-          zip -9 "$GITHUB_WORKSPACE/out/Turnip_${TAG_REF}_${NAME}_r${RUN_NUMBER}.zip" libvulkan_freedreno.so meta.json
+          cd out && zip -r ../turnip-a660-rust-noubwc.zip meta.json vulkan.ad0660.so
 
-      - name: Release
-        if: ${{ !inputs.inspect_only }}
-        uses: softprops/action-gh-release@v3
+      - name: Upload Artifact
+        uses: actions/upload-artifact@v4
         with:
-          token: ${{ secrets.GITHUB_TOKEN }}
-          tag_name: ${{ env.TAG_REF }}-a660-${{ env.ALGO }}-r${{ env.RUN_NUMBER }}
-          name: Turnip ${{ env.TAG_REF }} A660 (${{ env.ALGO }}, GCM ${{ env.GCM }})
-          prerelease: true
-          files: out/*.zip
-          fail_on_unmatched_files: true
+          name: turnip-a660-rust-noubwc
+          path: turnip-a660-rust-noubwc.zip
