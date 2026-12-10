@@ -1,10 +1,20 @@
-name: Build Mesa Turnip (Android)
+name: Build Mesa Turnip (Android + Rust)
 
 on:
   workflow_dispatch:
+    inputs:
+      mesa_branch:
+        description: 'Branch atau tag Mesa'
+        required: false
+        default: 'main'
+      android_api:
+        description: 'Target Android API level'
+        required: false
+        default: '28'
 
 env:
-  ANDROID_API: 28
+  ANDROID_API: ${{ inputs.android_api || '28' }}
+  MESA_BRANCH: ${{ inputs.mesa_branch || 'main' }}
 
 jobs:
   build:
@@ -14,25 +24,42 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install dependencies
+      - name: Install system and Python dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y \
             bison \
+            ccache \
+            clang \
+            cmake \
             flex \
+            glslang-tools \
+            libclang-dev \
             ninja-build \
             patchelf \
             pkg-config \
             python3-pip \
             python3-venv \
-            zip \
-            cmake \
-            glslang-tools
+            zip
           pip3 install --break-system-packages --upgrade meson mako pyyaml packaging
+
+      - name: Cache bindgen-cli
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/bindgen
+          key: ${{ runner.os }}-bindgen-cli-v1
+
+      - name: Setup Rust Android target and bindgen
+        run: |
+          rustup target add aarch64-linux-android
+          if ! command -v bindgen >/dev/null 2>&1 && [ ! -f "$HOME/.cargo/bin/bindgen" ]; then
+            cargo install --locked bindgen-cli
+          fi
+          echo "$HOME/.cargo/bin" >> $GITHUB_PATH
 
       - name: Clone Mesa
         run: |
-          git clone --depth=1 https://gitlab.freedesktop.org/mesa/mesa.git
+          git clone --depth=1 --branch "${MESA_BRANCH}" https://gitlab.freedesktop.org/mesa/mesa.git
 
       - name: Create Android cross-file
         run: |
@@ -45,7 +72,11 @@ jobs:
           c_ld = 'lld'
           cpp_ld = 'lld'
           strip = '${NDK_BIN}/llvm-strip'
+          rust = ['rustc', '--target', 'aarch64-linux-android']
           pkg-config = ['env', 'PKG_CONFIG_LIBDIR=${NDK_BIN}/../sysroot/usr/lib/aarch64-linux-android/${ANDROID_API}', 'pkg-config']
+
+          [built-in options]
+          rust_args = ['-C', 'linker=${NDK_BIN}/aarch64-linux-android${ANDROID_API}-clang']
 
           [host_machine]
           system = 'android'
@@ -56,7 +87,6 @@ jobs:
 
       - name: Configure and build Turnip
         run: |
-          sudo apt-get install -y ccache
           cd mesa
           meson setup build-android \
             --cross-file ../android-aarch64.txt \
@@ -88,7 +118,7 @@ jobs:
           {
             "schemaVersion": 1,
             "name": "Mesa Turnip ${MESA_VER} (${COMMIT_SHORT})",
-            "description": "Compiled from Mesa main via GitHub Actions",
+            "description": "Compiled from Mesa ${MESA_BRANCH} via GitHub Actions",
             "author": "${{ github.actor }}",
             "packageVersion": "1",
             "vendor": "Mesa",
@@ -104,5 +134,5 @@ jobs:
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: turnip-android
+          name: turnip-android-${{ env.ANDROID_API }}
           path: turnip-*.zip
