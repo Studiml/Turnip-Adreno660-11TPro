@@ -1,133 +1,51 @@
-name: Build Turnip A660 (Rust + NoUBWC/HiPrio)
+name: Build Mesa Turnip (Android)
 
 on:
   workflow_dispatch:
 
+env:
+  ANDROID_API: 28
+
 jobs:
   build:
-    runs-on: ubuntu-24.04
-    env:
-      ANDROID_API: 31
+    runs-on: ubuntu-latest
 
     steps:
-      - name: Install dependencies & latest Meson
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build pkg-config flex bison \
-            python3-mako python3-yaml python3-pip glslang-tools patchelf zip
-          python3 -m pip install --break-system-packages --upgrade meson
-
-      - name: Setup Rust target Android ARM64
-        run: |
-          rustup target add aarch64-linux-android
-          rustc --version
-          meson --version
+          sudo apt-get install -y \
+            bison \
+            flex \
+            ninja-build \
+            patchelf \
+            pkg-config \
+            python3-pip \
+            python3-venv \
+            zip \
+            cmake \
+            glslang-tools
+          pip3 install --break-system-packages --upgrade meson mako pyyaml packaging
 
       - name: Clone Mesa
         run: |
-          git clone --depth=1 https://gitlab.freedesktop.org/mesa/mesa.git mesa
+          git clone --depth=1 https://gitlab.freedesktop.org/mesa/mesa.git
 
-      - name: Buat modul Rust & patch Turnip otomatis
+      - name: Create Android cross-file
         run: |
-          cat <<'EOF' > mesa/src/freedreno/vulkan/tu_rust_tweaks.rs
-          #![no_std]
-
-          use core::panic::PanicInfo;
-
-          #[panic_handler]
-          fn panic(_info: &PanicInfo) -> ! {
-              loop {}
-          }
-
-          #[no_mangle]
-          pub extern "C" fn tu_rust_apply_peanuts_flags(
-              current_flags: u64,
-              noubwc_bit: u64,
-              hiprio_bit: u64,
-          ) -> u64 {
-              current_flags | noubwc_bit | hiprio_bit
-          }
-          EOF
-
-          python3 - <<'PYEOF'
-          import re, sys, pathlib
-
-          # 1. Patch tu_util.cc
-          util_path = pathlib.Path("mesa/src/freedreno/vulkan/tu_util.cc")
-          util_src = util_path.read_text()
-
-          decl = (
-              '#include <stdint.h>\n'
-              'extern "C" uint64_t tu_rust_apply_peanuts_flags('
-              'uint64_t current_flags, uint64_t noubwc_bit, uint64_t hiprio_bit);\n'
-          )
-          if '#include "tu_util.h"' not in util_src:
-              sys.exit("ERROR: anchor #include \"tu_util.h\" tidak ditemukan di tu_util.cc")
-          util_src = util_src.replace('#include "tu_util.h"', '#include "tu_util.h"\n' + decl, 1)
-
-          pattern = re.compile(r'(tu_env\.debug\s*=\s*parse_debug_string\([^;]*tu_debug_options[^;]*\);)', re.S)
-          m = pattern.search(util_src)
-          if not m:
-              sys.exit("ERROR: baris parse_debug_string untuk tu_env.debug tidak ditemukan di tu_util.cc")
-
-          hook = (
-              m.group(1) + '\n'
-              '   tu_env.debug = static_cast<decltype(tu_env.debug)>(\n'
-              '      tu_rust_apply_peanuts_flags(\n'
-              '         static_cast<uint64_t>(tu_env.debug),\n'
-              '         static_cast<uint64_t>(TU_DEBUG_NOUBWC),\n'
-              '         static_cast<uint64_t>(TU_DEBUG_HIPRIO)));\n'
-          )
-          util_src = util_src[:m.start()] + hook + util_src[m.end():]
-          util_path.write_text(util_src)
-
-          # 2. Patch src/freedreno/vulkan/meson.build
-          meson_path = pathlib.Path("mesa/src/freedreno/vulkan/meson.build")
-          meson_src = meson_path.read_text()
-
-          target_anchor = "libvulkan_freedreno = shared_library("
-          if target_anchor not in meson_src:
-              sys.exit("ERROR: target libvulkan_freedreno tidak ditemukan di meson.build")
-
-          rust_block = """add_languages('rust', native : false, required : true)
-
-          libtu_rust_tweaks = static_library(
-            'tu_rust_tweaks',
-            files('tu_rust_tweaks.rs'),
-            rust_abi : 'c',
-            rust_args : ['-C', 'panic=abort', '-C', 'opt-level=2'],
-          )
-
-          """
-          idx = meson_src.index(target_anchor)
-          head = meson_src[:idx] + rust_block
-          tail = meson_src[idx:]
-
-          tail_new, count = re.subn(
-              r'link_with\s*:\s*\[',
-              'link_with : [\n    libtu_rust_tweaks,',
-              tail,
-              count=1,
-          )
-          if count == 0:
-              sys.exit("ERROR: blok link_with pada libvulkan_freedreno tidak ditemukan")
-
-          meson_path.write_text(head + tail_new)
-          print("Patch Rust + Turnip berhasil diterapkan.")
-          PYEOF
-
-      - name: Buat Meson cross-file (NDK Clang + rustc)
-        run: |
-          NDK_BIN="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          NDK_BIN="${ANDROID_NDK_LATEST_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin"
           cat <<EOF > android-aarch64.txt
           [binaries]
-          ar = '$NDK_BIN/llvm-ar'
-          c = '$NDK_BIN/aarch64-linux-android${ANDROID_API}-clang'
-          cpp = ['$NDK_BIN/aarch64-linux-android${ANDROID_API}-clang++', '-fno-exceptions', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables', '--start-no-unused-arguments', '-static-libstdc++', '--end-no-unused-arguments']
+          ar = '${NDK_BIN}/llvm-ar'
+          c = ['ccache', '${NDK_BIN}/aarch64-linux-android${ANDROID_API}-clang']
+          cpp = ['ccache', '${NDK_BIN}/aarch64-linux-android${ANDROID_API}-clang++', '-fno-exceptions', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables', '--start-no-unused-arguments', '-static-libstdc++', '--end-no-unused-arguments']
           c_ld = 'lld'
           cpp_ld = 'lld'
-          strip = '$NDK_BIN/llvm-strip'
-          rust = ['rustc', '--target', 'aarch64-linux-android', '-C', 'linker=$NDK_BIN/aarch64-linux-android${ANDROID_API}-clang']
+          strip = '${NDK_BIN}/llvm-strip'
+          pkg-config = ['env', 'PKG_CONFIG_LIBDIR=${NDK_BIN}/../sysroot/usr/lib/aarch64-linux-android/${ANDROID_API}', 'pkg-config']
 
           [host_machine]
           system = 'android'
@@ -136,8 +54,9 @@ jobs:
           endian = 'little'
           EOF
 
-      - name: Configure & Build Turnip
+      - name: Configure and build Turnip
         run: |
+          sudo apt-get install -y ccache
           cd mesa
           meson setup build-android \
             --cross-file ../android-aarch64.txt \
@@ -148,33 +67,42 @@ jobs:
             -Dgallium-drivers= \
             -Dvulkan-drivers=freedreno \
             -Dfreedreno-kmds=kgsl \
+            -Degl=disabled \
+            -Dglx=disabled \
+            -Dopengl=false \
+            -Dgles1=disabled \
+            -Dgles2=disabled \
             -Db_lto=false
           ninja -C build-android src/freedreno/vulkan/libvulkan_freedreno.so
 
-      - name: Kemas ke ZIP AdrenoTools
+      - name: Package Adrenotools zip
         run: |
           mkdir -p out
-          cp mesa/build-android/src/freedreno/vulkan/libvulkan_freedreno.so out/vulkan.ad0660.so
-          patchelf --set-soname vulkan.ad0660.so out/vulkan.ad0660.so
+          cp mesa/build-android/src/freedreno/vulkan/libvulkan_freedreno.so out/vulkan.adreno.so
+          patchelf --set-soname vulkan.adreno.so out/vulkan.adreno.so
+
+          MESA_VER=$(cat mesa/VERSION | tr -d '\n')
+          COMMIT_SHORT=$(git -C mesa rev-parse --short HEAD)
 
           cat <<EOF > out/meta.json
           {
             "schemaVersion": 1,
-            "name": "Turnip A660 Rust-NoUBWC",
-            "description": "Custom Turnip A660 with no_std Rust hook (noubwc + hiprio baked in)",
-            "author": "Custom Build",
+            "name": "Mesa Turnip ${MESA_VER} (${COMMIT_SHORT})",
+            "description": "Compiled from Mesa main via GitHub Actions",
+            "author": "${{ github.actor }}",
             "packageVersion": "1",
             "vendor": "Mesa",
-            "driverVersion": "Mesa Main",
-            "minApi": 30,
-            "libraryName": "vulkan.ad0660.so"
+            "driverVersion": "${MESA_VER}",
+            "minApi": ${ANDROID_API},
+            "libraryName": "vulkan.adreno.so"
           }
           EOF
 
-          cd out && zip -r ../turnip-a660-rust-noubwc.zip meta.json vulkan.ad0660.so
+          cd out
+          zip -9 ../turnip-${MESA_VER}-${COMMIT_SHORT}.zip vulkan.adreno.so meta.json
 
-      - name: Upload Artifact
+      - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: turnip-a660-rust-noubwc
-          path: turnip-a660-rust-noubwc.zip
+          name: turnip-android
+          path: turnip-*.zip
