@@ -1,4 +1,4 @@
-name: Build Mesa Turnip (Android + Rust)
+name: Build Mesa Turnip (Adreno 660 + Rust)
 
 on:
   workflow_dispatch:
@@ -10,10 +10,10 @@ on:
       android_api:
         description: 'Target Android API level'
         required: false
-        default: '28'
+        default: '30'
 
 env:
-  ANDROID_API: ${{ inputs.android_api || '28' }}
+  ANDROID_API: ${{ inputs.android_api || '30' }}
   MESA_BRANCH: ${{ inputs.mesa_branch || 'main' }}
 
 jobs:
@@ -63,9 +63,10 @@ jobs:
         run: |
           git clone --depth=1 --branch "${MESA_BRANCH}" https://gitlab.freedesktop.org/mesa/mesa.git
 
-      - name: Create Android cross-file
+      - name: Create Android cross-file (Adreno 660 / ARMv8.2-A)
         run: |
           NDK_BIN="${ANDROID_NDK_LATEST_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          echo "NDK_BIN=${NDK_BIN}" >> $GITHUB_ENV
           cat <<EOF > android-aarch64.txt
           [binaries]
           ar = '${NDK_BIN}/llvm-ar'
@@ -78,6 +79,8 @@ jobs:
           pkg-config = ['env', 'PKG_CONFIG_LIBDIR=${NDK_BIN}/../sysroot/usr/lib/aarch64-linux-android/${ANDROID_API}', 'pkg-config']
 
           [built-in options]
+          c_args = ['-O3', '-march=armv8.2-a']
+          cpp_args = ['-O3', '-march=armv8.2-a']
           rust_args = ['-C', 'linker=${NDK_BIN}/aarch64-linux-android${ANDROID_API}-clang']
 
           [host_machine]
@@ -111,6 +114,7 @@ jobs:
         run: |
           mkdir -p out
           cp mesa/build-android/src/freedreno/vulkan/libvulkan_freedreno.so out/vulkan.adreno.so
+          "${NDK_BIN}/llvm-strip" --strip-unneeded out/vulkan.adreno.so
           patchelf --set-soname vulkan.adreno.so out/vulkan.adreno.so
 
           MESA_VER=$(cat mesa/VERSION | tr -d '\n')
@@ -119,8 +123,8 @@ jobs:
           cat <<EOF > out/meta.json
           {
             "schemaVersion": 1,
-            "name": "Mesa Turnip ${MESA_VER} (${COMMIT_SHORT})",
-            "description": "Compiled from Mesa ${MESA_BRANCH} via GitHub Actions",
+            "name": "Mesa Turnip ${MESA_VER} (${COMMIT_SHORT}) A660",
+            "description": "Compiled from Mesa ${MESA_BRANCH} (ARMv8.2-A, stripped) via GitHub Actions",
             "author": "${{ github.actor }}",
             "packageVersion": "1",
             "vendor": "Mesa",
@@ -131,7 +135,7 @@ jobs:
           EOF
 
           cd out
-          zip -9 ../turnip-${MESA_VER}-${COMMIT_SHORT}.zip vulkan.adreno.so meta.json
+          zip -9 ../turnip-${MESA_VER}-${COMMIT_SHORT}-a660.zip vulkan.adreno.so meta.json
 
           echo "MESA_VER=${MESA_VER}" >> $GITHUB_ENV
           echo "COMMIT_SHORT=${COMMIT_SHORT}" >> $GITHUB_ENV
@@ -140,8 +144,8 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: turnip-${{ env.MESA_VER }}-${{ env.COMMIT_SHORT }}
-          name: Mesa Turnip ${{ env.MESA_VER }} (${{ env.COMMIT_SHORT }})
+          name: Mesa Turnip ${{ env.MESA_VER }} (${{ env.COMMIT_SHORT }}) A660
           body: |
-            Build otomatis dari branch `${{ env.MESA_BRANCH }}` (Android API ${{ env.ANDROID_API }}).
+            Build otomatis dari branch `${{ env.MESA_BRANCH }}` (Android API ${{ env.ANDROID_API }}, ARMv8.2-A, stripped) untuk Adreno 660.
           prerelease: true
           files: turnip-*.zip
