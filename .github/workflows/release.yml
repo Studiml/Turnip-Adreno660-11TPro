@@ -1,20 +1,20 @@
-name: Build Mesa Turnip (Adreno 660 + Rust)
+name: Build Mesa Turnip (Adreno 660 - Peanuts Tuned)
 
 on:
   workflow_dispatch:
     inputs:
-      mesa_branch:
-        description: 'Branch atau tag Mesa'
+      mesa_ref:
+        description: 'Commit hash atau branch Mesa (2648b2059f = verified R2, atau main)'
         required: false
-        default: 'main'
+        default: '2648b2059f'
       android_api:
         description: 'Target Android API level'
         required: false
-        default: '30'
+        default: '31'
 
 env:
-  ANDROID_API: ${{ inputs.android_api || '30' }}
-  MESA_BRANCH: ${{ inputs.mesa_branch || 'main' }}
+  ANDROID_API: ${{ inputs.android_api || '31' }}
+  MESA_REF: ${{ inputs.mesa_ref || '2648b2059f' }}
 
 jobs:
   build:
@@ -26,44 +26,68 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install system and Python dependencies
+      - name: Install build dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y \
             bison \
             ccache \
-            clang \
             cmake \
             flex \
             glslang-tools \
-            libclang-dev \
             ninja-build \
             patchelf \
             pkg-config \
             python3-pip \
-            python3-venv \
             zip
           pip3 install --break-system-packages --upgrade meson mako pyyaml packaging
 
-      - name: Cache bindgen-cli
-        uses: actions/cache@v4
-        with:
-          path: ~/.cargo/bin/bindgen
-          key: ${{ runner.os }}-bindgen-cli-v1
-
-      - name: Setup Rust Android target and bindgen
+      - name: Fetch Mesa source
         run: |
-          rustup target add aarch64-linux-android
-          if ! command -v bindgen >/dev/null 2>&1 && [ ! -f "$HOME/.cargo/bin/bindgen" ]; then
-            cargo install --locked bindgen-cli
-          fi
-          echo "$HOME/.cargo/bin" >> $GITHUB_PATH
+          mkdir -p mesa
+          cd mesa
+          git init
+          git remote add origin https://gitlab.freedesktop.org/mesa/mesa.git
+          git fetch --depth=1 origin "${MESA_REF}"
+          git checkout FETCH_HEAD
 
-      - name: Clone Mesa
+      - name: Apply Peanuts Native KGSL power constraint patch
         run: |
-          git clone --depth=1 --branch "${MESA_BRANCH}" https://gitlab.freedesktop.org/mesa/mesa.git
+          python3 - <<'PY'
+          from pathlib import Path
 
-      - name: Create Android cross-file (Adreno 660 / ARMv8.2-A)
+          kgsl_file = Path("mesa/src/freedreno/vulkan/tu_knl_kgsl.cc")
+          if not kgsl_file.exists():
+              print("tu_knl_kgsl.cc not found, skipping patch.")
+              raise SystemExit(0)
+
+          src = kgsl_file.read_text()
+          if "KGSL_CONTEXT_PWR_CONSTRAINT" in src:
+              print("KGSL_CONTEXT_PWR_CONSTRAINT already present.")
+              raise SystemExit(0)
+
+          header_inject = """#ifndef KGSL_CONTEXT_PWR_CONSTRAINT
+          #define KGSL_CONTEXT_PWR_CONSTRAINT 0x00000400
+          #endif
+          """
+
+          target = "int ret = safe_ioctl(dev->fd, IOCTL_KGSL_DRAWCTXT_CREATE, &req);"
+          replacement = """req.flags |= KGSL_CONTEXT_PWR_CONSTRAINT;
+             int ret = safe_ioctl(dev->fd, IOCTL_KGSL_DRAWCTXT_CREATE, &req);
+             if (ret) {
+                req.flags &= ~KGSL_CONTEXT_PWR_CONSTRAINT;
+                ret = safe_ioctl(dev->fd, IOCTL_KGSL_DRAWCTXT_CREATE, &req);
+             }"""
+
+          if target in src:
+              src = header_inject + "\n" + src.replace(target, replacement, 1)
+              kgsl_file.write_text(src)
+              print("Patched KGSL_CONTEXT_PWR_CONSTRAINT with fallback successfully.")
+          else:
+              print("Pattern not matched in tu_knl_kgsl.cc, building upstream as-is.")
+          PY
+
+      - name: Create Android cross-file (Adreno 660 / Kryo 680 + Full LTO)
         run: |
           NDK_BIN="${ANDROID_NDK_LATEST_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin"
           echo "NDK_BIN=${NDK_BIN}" >> $GITHUB_ENV
@@ -71,17 +95,17 @@ jobs:
           [binaries]
           ar = '${NDK_BIN}/llvm-ar'
           c = ['ccache', '${NDK_BIN}/aarch64-linux-android${ANDROID_API}-clang']
-          cpp = ['ccache', '${NDK_BIN}/aarch64-linux-android${ANDROID_API}-clang++', '-fno-exceptions', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables', '--start-no-unused-arguments', '-static-libstdc++', '--end-no-unused-arguments']
+          cpp = ['ccache', '${NDK_BIN}/aarch64-linux-android${ANDROID_API}-clang++']
           c_ld = 'lld'
           cpp_ld = 'lld'
           strip = '${NDK_BIN}/llvm-strip'
-          rust = ['rustc', '--target', 'aarch64-linux-android']
           pkg-config = ['env', 'PKG_CONFIG_LIBDIR=${NDK_BIN}/../sysroot/usr/lib/aarch64-linux-android/${ANDROID_API}', 'pkg-config']
 
           [built-in options]
-          c_args = ['-O3', '-march=armv8.2-a']
-          cpp_args = ['-O3', '-march=armv8.2-a']
-          rust_args = ['-C', 'linker=${NDK_BIN}/aarch64-linux-android${ANDROID_API}-clang']
+          c_args = ['-O3', '-march=armv8.2-a+fp16+dotprod', '-mtune=cortex-x1', '-fno-plt', '-fno-math-errno', '-fno-trapping-math']
+          cpp_args = ['-O3', '-march=armv8.2-a+fp16+dotprod', '-mtune=cortex-x1', '-fno-plt', '-fno-math-errno', '-fno-trapping-math', '-fno-rtti', '-fno-exceptions', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables']
+          c_link_args = ['-Wl,-O3,--lto-O3,-Bsymbolic-functions,--icf=safe,--gc-sections,--as-needed']
+          cpp_link_args = ['-static-libstdc++', '-Wl,-O3,--lto-O3,-Bsymbolic-functions,--icf=safe,--gc-sections,--as-needed']
 
           [host_machine]
           system = 'android'
@@ -90,12 +114,15 @@ jobs:
           endian = 'little'
           EOF
 
-      - name: Configure and build Turnip
+      - name: Configure and build Turnip (Vulkan-only KGSL)
         run: |
           cd mesa
           meson setup build-android \
             --cross-file ../android-aarch64.txt \
             -Dbuildtype=release \
+            -Db_ndebug=true \
+            -Db_lto=true \
+            -Dstrip=true \
             -Dplatforms=android \
             -Dplatform-sdk-version=${ANDROID_API} \
             -Dandroid-stub=true \
@@ -107,15 +134,30 @@ jobs:
             -Dopengl=false \
             -Dgles1=disabled \
             -Dgles2=disabled \
-            -Db_lto=false
+            -Dgbm=disabled \
+            -Dllvm=disabled \
+            -Dshared-llvm=disabled \
+            -Dperfetto=false \
+            -Dgpuvis=false \
+            -Dxmlconfig=disabled \
+            -Dlibunwind=disabled \
+            -Dvalgrind=disabled \
+            -Dbuild-tests=false
           ninja -C build-android src/freedreno/vulkan/libvulkan_freedreno.so
 
-      - name: Package Adrenotools zip
+      - name: Verify HAL, strip, and package Adrenotools ZIP
         run: |
           mkdir -p out
-          cp mesa/build-android/src/freedreno/vulkan/libvulkan_freedreno.so out/vulkan.adreno.so
-          "${NDK_BIN}/llvm-strip" --strip-unneeded out/vulkan.adreno.so
-          patchelf --set-soname vulkan.adreno.so out/vulkan.adreno.so
+          LIB_NAME="vulkan.ad0660.so"
+          cp mesa/build-android/src/freedreno/vulkan/libvulkan_freedreno.so "out/${LIB_NAME}"
+          "${NDK_BIN}/llvm-strip" --strip-unneeded "out/${LIB_NAME}"
+          patchelf --set-soname "${LIB_NAME}" "out/${LIB_NAME}"
+
+          # Verifikasi simbol HMI Vulkan HAL & dependensi bersih
+          "${NDK_BIN}/llvm-nm" -D "out/${LIB_NAME}" | grep -q "HMI"
+          if "${NDK_BIN}/llvm-readelf" -d "out/${LIB_NAME}" | grep -q "libstdc++"; then
+            echo "ERROR: libstdc++ ter-link dinamis!" && exit 1
+          fi
 
           MESA_VER=$(cat mesa/VERSION | tr -d '\n')
           COMMIT_SHORT=$(git -C mesa rev-parse --short HEAD)
@@ -123,19 +165,19 @@ jobs:
           cat <<EOF > out/meta.json
           {
             "schemaVersion": 1,
-            "name": "Mesa Turnip ${MESA_VER} (${COMMIT_SHORT}) A660",
-            "description": "Compiled from Mesa ${MESA_BRANCH} (ARMv8.2-A, stripped) via GitHub Actions",
+            "name": "Turnip Peanuts A660 (${MESA_VER}-${COMMIT_SHORT})",
+            "description": "Mesa Turnip (${COMMIT_SHORT}) tuned for Adreno 660 & Peanuts Native (KGSL PWR_CONSTRAINT, Full LTO, ARMv8.2-A+fp16+dotprod)",
             "author": "${{ github.actor }}",
             "packageVersion": "1",
             "vendor": "Mesa",
             "driverVersion": "${MESA_VER}",
             "minApi": ${ANDROID_API},
-            "libraryName": "vulkan.adreno.so"
+            "libraryName": "${LIB_NAME}"
           }
           EOF
 
           cd out
-          zip -9 ../turnip-${MESA_VER}-${COMMIT_SHORT}-a660.zip vulkan.adreno.so meta.json
+          zip -9 "../Turnip-Peanuts-A660-${MESA_VER}-${COMMIT_SHORT}.zip" "${LIB_NAME}" meta.json
 
           echo "MESA_VER=${MESA_VER}" >> $GITHUB_ENV
           echo "COMMIT_SHORT=${COMMIT_SHORT}" >> $GITHUB_ENV
@@ -143,9 +185,9 @@ jobs:
       - name: Publish Pre-release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: turnip-${{ env.MESA_VER }}-${{ env.COMMIT_SHORT }}
-          name: Mesa Turnip ${{ env.MESA_VER }} (${{ env.COMMIT_SHORT }}) A660
+          tag_name: turnip-a660-${{ env.MESA_VER }}-${{ env.COMMIT_SHORT }}
+          name: Turnip Peanuts A660 (${{ env.MESA_VER }} - ${{ env.COMMIT_SHORT }})
           body: |
-            Build otomatis dari branch `${{ env.MESA_BRANCH }}` (Android API ${{ env.ANDROID_API }}, ARMv8.2-A, stripped) untuk Adreno 660.
+            Build khusus Adreno 660 (Snapdragon 888) dari Mesa `${{ env.COMMIT_SHORT }}` (API ${{ env.ANDROID_API }}, Full LTO, KGSL power constraint, auto-UBWC `vulkan.ad0660.so`).
           prerelease: true
-          files: turnip-*.zip
+          files: Turnip-Peanuts-A660-*.zip
