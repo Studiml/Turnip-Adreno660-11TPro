@@ -44,12 +44,12 @@ jobs:
 
       - name: Fetch Mesa source
         run: |
-          mkdir -p mesa
-          cd mesa
-          git init
-          git remote add origin https://gitlab.freedesktop.org/mesa/mesa.git
-          git fetch --depth=1 origin "${MESA_REF}"
-          git checkout FETCH_HEAD
+          if git ls-remote --exit-code --heads --tags https://gitlab.freedesktop.org/mesa/mesa.git "${MESA_REF}" >/dev/null 2>&1; then
+            git clone --depth=1 --branch "${MESA_REF}" https://gitlab.freedesktop.org/mesa/mesa.git mesa
+          else
+            git clone --filter=blob:none --no-checkout https://gitlab.freedesktop.org/mesa/mesa.git mesa
+            git -C mesa checkout "${MESA_REF}"
+          fi
 
       - name: Apply Peanuts Native KGSL power constraint patch
         run: |
