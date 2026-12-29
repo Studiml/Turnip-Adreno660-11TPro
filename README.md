@@ -6,7 +6,7 @@ Dibuat untuk pemakaian pribadi dan dipakai bersama **Peanuts Native**, **BOTW Re
 
 > **Status: eksperimental.** Tidak ada jaminan apa pun. Gunakan dengan risiko sendiri.
 
-## Isi driver
+## Isi driver (build Mesa 26.3.1)
 
 - Mesa **26.3.1** (dari tarball resmi, bukan branch, supaya hasil bisa direproduksi)
 - Hanya driver Vulkan **freedreno** dengan backend **KGSL**, build `release`, LTO, `b_ndebug`
@@ -18,11 +18,13 @@ Dibuat untuk pemakaian pribadi dan dipakai bersama **Peanuts Native**, **BOTW Re
 
 ## Memasang driver
 
-1. Buka halaman **Releases**, pilih varian yang diinginkan, lalu unduh file `Turnip_<versi>_<varian>.zip`. Setiap build dari workflow otomatis dipublikasikan di sana sebagai pre-release. Artifact di tab **Actions** juga tersedia, tetapi bisa kedaluwarsa.
+1. Buka [Releases](https://github.com/Studiml/Turnip-Adreno660-11TPro/releases), pilih varian untuk **Adreno 660**, lalu unduh ZIP driver di bagian **Assets**. Nama file bisa berbeda antarversi, misalnya `Turnip-Peanuts-A660-*.zip`. Hindari `Source code (zip)`. Build otomatis ditandai sebagai prarilis. Artefak di tab **Actions** bisa kedaluwarsa.
 2. Impor file **zip apa adanya** (jangan diekstrak) lewat menu pemilih driver di aplikasi. Letak menunya berbeda-beda per aplikasi.
 3. Pilih driver tersebut dan jalankan ulang aplikasinya.
 
-Isi zip: `libvulkan_freedreno.so` dan `meta.json`.
+Cek versi Android minimum di catatan rilis atau kolom `minApi` di `meta.json`. Misalnya, build Peanuts `2648b2059f1` memerlukan Android 12 (API 31) dan memakai `vulkan.ad0660.so`. Build lama bisa memakai `libvulkan_freedreno.so`. Biarkan nama berkas di dalam ZIP tetap seperti aslinya.
+
+Kalau sudah pakai [Driver Driver](https://github.com/chosen-man/driver-driver/blob/main/docs/start/id.md), buka mode **Lanjutan → Kreator → Tambah**, masukkan `Studiml/Turnip-Adreno660-11TPro`, lalu pilih **Tambah sumber → Selesai**. Kalau daftar kosong, nonaktifkan **Filter → Sembunyikan prarilis GitHub**. Pengaturan ini berlaku untuk semua kreator. Aktifkan kembali setelah selesai jika hanya ingin melihat rilis stabil.
 
 ## Membangun sendiri
 
